@@ -2,10 +2,12 @@
 
     uv run python -m kma.explorer_export --out-dir /tmp/explorer   # build, validate, write here only
     uv run python -m kma.explorer_export                            # build, validate, publish
+    uv run python -m kma.explorer_export --private --out-dir /tmp/x  # with the private views
 
 Feeds the explorer pages of kenya.tomfr.net. The contract is
 `docs/plans/explorer-contract/schema.json`; the design is
-`docs/plans/2026-10-10-explorer.md`. Nothing here recomputes a network: the
+`docs/plans/2026-10-10-explorer.md`, the private views
+`docs/plans/2026-12-01-explorer-refactor.md`. Nothing here recomputes a network: the
 fused edges and the trace rows the daily run persisted (`kind=daily_edges`,
 `kind=daily_traces`) are read, and the window's posts are read once into a
 DuckDB table for everything that needs text, tags, links or counts.
@@ -56,7 +58,7 @@ import pandas as pd
 
 from kma import (
     bench, canary, coord2, coord2_communities, dashboard, db, explorer_build as eb,
-    explorer_slices, explorer_topics, v2_daily,
+    explorer_groups, explorer_slices, explorer_topics, v2_daily,
 )
 
 log = logging.getLogger("kma.explorer")
@@ -462,6 +464,10 @@ class Inputs:
     topic_fit: dict | None = None
     topic_reason: str | None = None
     coverage_sources: dict[str, str] | None = None
+    private: bool = False
+    verdicts: pd.DataFrame | None = None
+    canary_checks: pd.DataFrame | None = None
+    lineage_runs: list[dict] | None = None
 
 
 def apply_denylist(daily: eb.Daily, corpus: eb.Corpus, deny: set[str]) -> set[str]:
@@ -591,6 +597,12 @@ def assemble(inp: Inputs) -> eb.Bundle:
     cur = eb.communities_of(daily.members, daily.communities, deny)
     files["time/changes.json"] = eb.build_changes(stamp, cur, inp.previous, deny, lineages)
 
+    if inp.private:
+        add_private_views(bundle, files, inp, stamp, members, lineages, hidden_posts)
+    else:
+        bundle.unavailable += [{"view": v, "reason": explorer_groups.REASON_PRIVATE_OFF}
+                               for v in explorer_groups.VIEWS]
+
     for rel, piece in explorer_slices.build_slices(
             corpus, members, kept_edges, handles, profiles, rows, corpus.per_author()).items():
         bundle.blobs[rel] = (piece.data, piece.rows)
@@ -607,6 +619,43 @@ def assemble(inp: Inputs) -> eb.Bundle:
         "edges_drawn_all_graph": len(files["graph/all.json"]["edges"]["s"]),
     })
     return bundle
+
+
+def add_private_views(bundle: eb.Bundle, files: dict[str, Any], inp: Inputs, stamp: dict,
+                      members: pd.DataFrame, lineages: dict[int, str], hidden: set[str]) -> None:
+    """The leads, canary and lineage views. Each unreadable source marks its view unavailable."""
+    daily, deny = inp.daily, inp.denylist
+    run_id = str(daily.run["run_id"])
+    files["groups/index.json"] = explorer_groups.build_group_index(
+        stamp, daily.communities, lineages, inp.verdicts, run_id, deny)
+    details, named = explorer_groups.build_group_details(
+        stamp, inp.corpus, members, lineages, hidden)
+    files.update(details)
+    bundle.extra_authors |= named
+    if inp.verdicts is not None:
+        files["history/leads.json"] = explorer_groups.build_leads_history(stamp, inp.verdicts, deny)
+    else:
+        bundle.unavailable.append({"view": "leads_history", "reason": explorer_groups.REASON_VERDICTS})
+    if inp.canary_checks is not None:
+        files["history/canary.json"] = explorer_groups.build_canary_history(stamp, inp.canary_checks)
+    else:
+        bundle.unavailable.append({"view": "canary_history", "reason": explorer_groups.REASON_CANARY})
+    if inp.lineage_runs is not None:
+        current = {"run_id": run_id, "window_end": str(daily.run["window_end"])[:10],
+                   "communities": daily.communities, "members": daily.members}
+        files["history/lineage.json"] = explorer_groups.build_lineage_history(
+            stamp, [current, *inp.lineage_runs], deny)
+    else:
+        bundle.unavailable.append({"view": "lineage_history", "reason": explorer_groups.REASON_LINEAGE})
+    groups = files["groups/index.json"]["groups"]
+    bundle.stats["private"] = {
+        "groups": len(groups), "flagged": sum(g["flagged"] for g in groups),
+        "verdicts_this_run": sum(g["verdict"] is not None for g in groups),
+        "alerts_this_run": sum(bool(g["verdict"] and g["verdict"]["alert"]) for g in groups),
+        "group_details": len(details),
+        "history_verdicts": len(files.get("history/leads.json", {}).get("verdicts", [])),
+        "lineage_runs": len(files.get("history/lineage.json", {}).get("runs", [])),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -653,7 +702,9 @@ def assert_explorer_safe(root: Path, bundle: eb.Bundle, denylist: set[str]) -> N
     field names, dropped communities and the denylist. The language lint covers
     the strings this producer writes (user content is skipped). The id checks
     cover what no schema can: that every account named is a member of a kept
-    community or an author deliberately quoted as evidence."""
+    community or an author deliberately quoted as evidence. The private
+    history files are exempt from the id checks: they name the members of past
+    flagged groups by design."""
     problems: list[str] = []
     validator = load_contract_module("validate_bundle")
     problems += validator.validate_bundle(root, denylist)
@@ -701,6 +752,11 @@ def _id_problems(rel: str, doc: Any, members: set[str], allowed: set[str]) -> li
     elif kind == "hashtag_shard":
         for t in doc["tags"].values():
             check([p["author_id"] for p in t["examples"]], True, "tag examples")
+    elif kind == "group_detail":
+        check(list(doc["member_posts"]), True, "member posts")
+        check([i for w in doc["shared_wording"] for i in w["ids"]], True, "shared wording")
+        check([w["example"]["author_id"] for w in doc["shared_wording"]], True, "shared wording examples")
+        check([r["author_id"] for r in doc["retweeted"] if r["author_id"] is not None], False, "retweeted")
     return out
 
 
@@ -812,7 +868,8 @@ def prune(client, bucket: str, keep: set[str]) -> int:
 
 def run(
     *, out_dir: Path | None, daily_root: str | None, run_id: str | None, denylist: set[str],
-    duckdb_memory: str | None, text_evidence: bool, bucket: str = dashboard.DASHBOARD_BUCKET,
+    duckdb_memory: str | None, text_evidence: bool, private: bool = False,
+    bucket: str = dashboard.DASHBOARD_BUCKET,
     client=None, con: duckdb.DuckDBPyConnection | None = None,
 ) -> dict:
     t0 = time.monotonic()
@@ -885,6 +942,14 @@ def run(
         topic_reason = REASON_TOPICS
         log.warning("topics unavailable: %s", exc)
 
+    verdicts = canary_checks = lineage_runs = None
+    if private:
+        verdicts = timed("verdicts_s", lambda: explorer_groups.read_verdicts(
+            con, explorer_groups.history_since(run_row["computed_at"])))
+        canary_checks = timed("canary_s", lambda: explorer_groups.read_canary_checks(con))
+        lineage_runs = timed("lineage_s", lambda: explorer_groups.read_lineage_runs(
+            con, root, daily.runs, run_row, read_run_table))
+
     inp = Inputs(
         daily=daily, profiles_for=lambda: timed("profiles_s", lambda: read_profiles(con, start)),
         kenya_for=lambda ids: timed("kenya_s", lambda: read_kenya(con, ids)),
@@ -892,6 +957,7 @@ def run(
         control_arm=control_arm, previous=previous, text_evidence=text_reader,
         denylist=denylist, now=now, topic_fit=topic_fit, topic_reason=topic_reason,
         coverage_sources=explorer_topics.stage_sources(),
+        private=private, verdicts=verdicts, canary_checks=canary_checks, lineage_runs=lineage_runs,
     )
     bundle = timed("assemble_s", lambda: assemble(inp))
 
@@ -925,12 +991,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--duckdb-memory", type=str, default="2GB")
     ap.add_argument("--no-text-evidence", action="store_true",
                     help="skip the embedding read behind text-similarity evidence")
+    ap.add_argument("--private", action="store_true",
+                    help="add the leads, canary and lineage views; only for a site behind a login")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     out = run(
         out_dir=args.out_dir, daily_root=args.daily_root, run_id=args.run_id,
         denylist=read_denylist(args.denylist), duckdb_memory=args.duckdb_memory,
-        text_evidence=not args.no_text_evidence,
+        text_evidence=not args.no_text_evidence, private=args.private,
     )
     print(json.dumps(out, default=str, indent=2))
 

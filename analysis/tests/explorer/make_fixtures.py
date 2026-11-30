@@ -591,7 +591,140 @@ def build_run(w: World, root: Path, run: dict, is_latest: bool, prev_run_id) -> 
         "window_corpus": {"post_rows": 105000, "distinct_posts": 90000, "distinct_authors": 3100, "embedding_coverage": 0.978, "relevance_coverage": None},
     }
     put("overview.json", overview)
+    private_views(w, put, stamp, run, rows, prev_run_id)
     return files
+
+
+RULE = {"version": "rule-2026-12-01", "non_retweet_share": 0.5, "memory_days": 14, "seen_jaccard": 0.5,
+        "push_min_size": None}
+OLD_RUN = "20261001T031500Z"
+FLAGGED_SHARE = {0: {"co_retweet": 0.85, "co_url": 0.1, "fast_retweet": 0.05},
+                 1: {"co_retweet": 0.3, "text_similarity": 0.5, "co_url": 0.2},
+                 2: {"co_retweet": 0.4, "hashtag_sequence": 0.6},
+                 3: {"co_retweet": 1.0}}
+
+
+def post_ref(w: World, p: dict) -> dict:
+    return {
+        "id": p["id"], "author_id": p["author_id"], "author_handle": w.handle[p["author_id"]],
+        "created_at": iso(p["created_at"]), "text": p["text"],
+        "url": f"https://x.example/{w.handle[p['author_id']]}/status/{p['id']}",
+        "like_count": p["like_count"], "repost_count": p["repost_count"], "reply_count": p["reply_count"],
+        "counts_as_of": "2026-10-09T22:10:00Z",
+    }
+
+
+def verdict(listing_run, prev, cid, members, *, status, alert, seen_before=False, with_members=True):
+    v = {
+        "listing_run": listing_run, "previous_run": prev, "candidate_id": f"community:{listing_run}:{cid}",
+        "cid": cid, "status": status, "size": len(members), "previous_size": None if status == "new" else len(members) - 2,
+        "jaccard": None if status == "new" else 0.41, "joined": None if status == "new" else 4,
+        "kenya_model": 0.81, "non_retweet_share": round(1 - FLAGGED_SHARE[cid]["co_retweet"], 4), "template": cid == 0,
+        "signals": ", ".join(f"{k}={v:.2f}" for k, v in FLAGGED_SHARE[cid].items() if k != "co_retweet"),
+        "previously_flagged": status != "new", "seen_before": seen_before, "alert": alert, "band": "small",
+        "mode": "production", "rule": RULE["version"], "canary_id": None, "adjudicated_at": "2026-10-10T04:05:00Z",
+    }
+    if with_members:
+        v["members"] = sorted(members)
+    return v
+
+
+def private_views(w: World, put, stamp: dict, run: dict, rows: list[dict], prev_run_id) -> None:
+    run_id = run["run_id"]
+    latest = run_id == RUNS[0]["run_id"]
+    flagged = {1, 2}
+    verdicts = {1: verdict(run_id, prev_run_id, 1, w.members[1], status="new" if latest else "changed", alert=latest, with_members=False),
+                2: verdict(run_id, prev_run_id, 2, w.members[2], status="changed", alert=False, seen_before=True, with_members=False)}
+    groups = []
+    for row in rows:
+        cid = row["cid"]
+        share = FLAGGED_SHARE[cid]
+        groups.append({
+            "cid": cid, "lineage": row["lineage"], "size": row["size"], "edges": row["edges"], "kept": row["kept"],
+            "kenya_model": row["kenya_model"], "trace_share": share,
+            "non_retweet_share": round(1 - share["co_retweet"], 4), "template": cid == 0,
+            "flagged": cid in flagged and row["kept"],
+            "signals": ", ".join(f"{k}={v:.2f}" for k, v in share.items() if k != "co_retweet"),
+            "verdict": verdicts.get(cid),
+        })
+    put("groups/index.json", {"kind": "group_index", "stamp": stamp, "rule": RULE, "verdicts_read": True, "groups": groups})
+
+    by_author = defaultdict(list)
+    for p in w.posts:
+        if p["kind"] != "repost":
+            by_author[p["author_id"]].append(p)
+    for cid in SIZES:
+        ids = w.members[cid]
+        shared = []
+        if cid in flagged:
+            for k in range(3):
+                who = sorted(ids[k:k + 3 + k])
+                ex = by_author[who[0]][-1] if by_author[who[0]] else None
+                if ex is None:
+                    continue
+                shared.append({"frame": f"synthetic shared opening number {k} about county funds",
+                               "accounts": len(who), "posts": len(who) + k, "ids": who, "example": post_ref(w, ex)})
+        reposts = Counter()
+        who_reposted = defaultdict(set)
+        for p in w.posts:
+            if p["kind"] == "repost" and p["reposted_author_id"] and w.cid_of[p["author_id"]] == cid:
+                reposts[p["reposted_author_id"]] += 1
+                who_reposted[p["reposted_author_id"]].add(p["author_id"])
+        originals = {o["author_id"]: o for o in reversed(list(w.origin_posts.values()))}
+        retweeted = []
+        for i, (o, n) in enumerate(sorted(reposts.items(), key=lambda kv: (-len(who_reposted[kv[0]]), -kv[1], kv[0]))):
+            src = originals[o]
+            known = i % 3 != 2
+            retweeted.append({
+                "post_id": src["id"] if known else str(9300000000000000001 + i), "members": len(who_reposted[o]), "reposts": n,
+                "in_corpus": known, "author_id": o if known else None, "author_handle": w.handle[o] if known else None,
+                "text": src["text"] if known else f"RT @{w.handle[o]}: synthetic source post outside the corpus",
+                "created_at": src["created_at"] if known else None,
+            })
+        links = [{"url": f"https://{d}/item/{cid}{i}", "domain": d, "members": max(2, len(ids) // (i + 2)), "posts": len(ids) // (i + 1)}
+                 for i, d in enumerate(DOMAINS[:4])]
+        member_posts = {}
+        for a in sorted(ids):
+            latest_posts = sorted(by_author[a], key=lambda p: (p["created_at"], p["id"]), reverse=True)[:5]
+            if latest_posts:
+                member_posts[a] = [post_ref(w, p) for p in latest_posts]
+        put(f"groups/g{cid}.json", {
+            "kind": "group_detail", "stamp": stamp, "cid": cid, "lineage": lineage(cid), "size": len(ids),
+            "shared_wording": shared, "retweeted": retweeted[:25], "links": links, "member_posts": member_posts,
+        })
+
+    history = [verdict(run_id, prev_run_id, cid, w.members[cid], status=verdicts[cid]["status"], alert=verdicts[cid]["alert"],
+                       seen_before=verdicts[cid]["seen_before"]) for cid in sorted(verdicts)]
+    if latest:
+        history += [verdict(prev_run_id, None, 2, w.members[2][:10], status="new", alert=True)]
+    history.append(verdict(OLD_RUN, None, 1, w.members[1][:6] + [w.origins[0]], status="new", alert=True))
+    history.sort(key=lambda v: (v["listing_run"], v["size"]), reverse=True)
+    put("history/leads.json", {"kind": "leads_history", "stamp": stamp, "days": 30, "rule": RULE, "verdicts": history})
+
+    put("history/canary.json", {"kind": "canary_history", "stamp": stamp, "checks": [
+        {"checked_at": "2026-10-05T06:04:39Z", "canary_id": "check-2026-10-05", "window_id": "daily-2026-10-04-21d",
+         "rule": "rule-2026-11-11", "text_trace": True, "planted": 20, "in_graph": 20, "community": 11, "together": 0.95,
+         "community_size": 19, "kept": True, "flagged": True, "detected": True,
+         "signals": "text_similarity=0.58, co_url=0.33", "band": "small"},
+        {"checked_at": "2026-09-28T06:05:02Z", "canary_id": "check-2026-09-28", "window_id": "daily-2026-09-27-21d",
+         "rule": "rule-2026-11-11", "text_trace": True, "planted": 20, "in_graph": 20, "community": 1, "together": 1.0,
+         "community_size": 487, "kept": True, "flagged": False, "detected": False,
+         "signals": "text_similarity=0.07, co_url=0.06", "band": "small"},
+    ]})
+
+    cids = [row["cid"] for row in rows]
+    lineage_runs = []
+    for k, rr in enumerate(r for r in RUNS if r["run_id"] <= run_id):
+        last = k == len([r for r in RUNS if r["run_id"] <= run_id]) - 1
+        lineage_runs.append({
+            "run_id": rr["run_id"], "window_end": rr["window_end"], "cid": cids,
+            "size": [row["size"] - (0 if k == 0 else 2 * (row["cid"] == 1)) for row in rows],
+            "kept": [row["kept"] for row in rows], "flagged": [c in flagged for c in cids],
+            "non_retweet_share": [round(1 - FLAGGED_SHARE[c]["co_retweet"], 4) for c in cids],
+            "previous_cid": [None if last or c == 3 else c for c in cids],
+            "jaccard": [None if last or c == 3 else round(0.9 - 0.15 * c, 4) for c in cids],
+        })
+    put("history/lineage.json", {"kind": "lineage_history", "stamp": stamp, "min_jaccard": 0.2, "runs": lineage_runs})
 
 
 TEMPLATES = (
