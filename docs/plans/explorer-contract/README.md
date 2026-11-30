@@ -79,3 +79,9 @@ All additive or loosening, so `schema_version` stays 1 and older fixtures and ru
   directly under `tags` in a hashtag shard) is data; keys inside a tag entry are fields and are checked.
 - 2026-10-11: `name` joins the user-content keys of the language lint (a topic name is its top terms).
 - Vendor files: `explorer/vendor.json` pins them, `python -m kma.explorer_vendor` uploads them.
+- 2026-12-01: private views (`docs/plans/2026-12-01-explorer-refactor.md`). Five file kinds:
+  `group_index`, `group_detail`, `leads_history`, `canary_history`, `lineage_history`, written only by
+  `kma.explorer_export --private`. Without the flag the manifest lists all five as unavailable. They carry
+  the leads verdicts (flagged, alert, signals) and, in `leads_history`, the member ids of past flagged
+  groups, which may be outside the run's kept communities. `frame` joins the user-content keys of the
+  language lint (it is the members' own wording).

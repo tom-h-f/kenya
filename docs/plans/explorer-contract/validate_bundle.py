@@ -44,6 +44,11 @@ FILE_KEY_TO_DEF = {
     "time_pipeline": "TimePipeline",
     "time_coverage": "TimeCoverage",
     "changes": "Changes",
+    "group_index": "GroupIndex",
+    "group_detail": "GroupDetail",
+    "leads_history": "LeadsHistory",
+    "canary_history": "CanaryHistory",
+    "lineage_history": "LineageHistory",
 }
 
 PLACEHOLDERS = {
@@ -65,6 +70,7 @@ VIEW_TO_FILE_KEYS = {
     "changes": ["changes"],
     "hashtag_index": ["hashtag_index", "hashtag_shard"],
     "link_index": ["link_index"],
+    "group_index": ["group_index", "group_detail"],
 }
 
 
@@ -478,6 +484,37 @@ def check_run(run, files, manifest, root, rep, denylist):
                 rep.add("changes", f"previous_run {ch['previous_run']} != {expect}")
         if ch["previous_run"] is None and ch["matches"]:
             rep.add("changes", "matches present but previous_run is null")
+
+    gi_rel, _, gi = one("group_index")
+    if gi is not None:
+        listed_groups = {g["cid"]: g for g in gi["groups"]}
+        if set(listed_groups) != set(rows):
+            rep.add(gi_rel, "groups do not list the same communities as communities.json")
+        for cid, g in listed_groups.items():
+            if cid in rows and g["size"] != rows[cid]["size"]:
+                rep.add(gi_rel, f"group {cid} size differs from communities.json")
+            if g["flagged"] and not g["kept"]:
+                rep.add(gi_rel, f"group {cid} is flagged but not kept")
+            v = g["verdict"]
+            if v is not None and (v["cid"] != cid or v["listing_run"] != run):
+                rep.add(gi_rel, f"group {cid} carries a verdict for another community or run")
+    for rel, parts, doc in by_key.get("group_detail", []):
+        cid = int(parts["cid"])
+        if cid not in kept:
+            rep.add(rel, f"group detail exists for community {cid} which is not kept")
+        if doc["cid"] != cid:
+            rep.add(rel, "cid differs from path")
+        elif cid in rows and doc["size"] != rows[cid]["size"]:
+            rep.add(rel, "size differs from communities.json")
+        if len(doc["member_posts"]) > doc["size"]:
+            rep.add(rel, "more members with posts than members")
+    lh = one("lineage_history")[2]
+    if lh is not None:
+        for r in lh["runs"]:
+            n = len(r["cid"])
+            for col in ("size", "kept", "flagged", "non_retweet_share", "previous_cid", "jaccard"):
+                if len(r[col]) != n:
+                    rep.add("lineage_history", f"{r['run_id']}: {col} length != cid length")
 
     ti = one("topic_index")[2]
     if ti is not None:

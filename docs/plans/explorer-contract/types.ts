@@ -2395,3 +2395,218 @@ export interface Changes {
 /**
  * The freshness stamp and the parameters, shown on every view. Never omitted.
  */
+export interface LeadsRule {
+  version: string;
+  non_retweet_share: number;
+  memory_days: number;
+  seen_jaccard: number;
+  push_min_size: number | null;
+}
+
+/**
+ * X user id as string. Never a number: ids exceed 2^53.
+ */
+export interface Verdict {
+  /**
+   * the daily run whose communities were judged
+   */
+  listing_run: string;
+  previous_run?: string | null;
+  candidate_id: string;
+  /**
+   * community id within listing_run
+   */
+  cid: number;
+  /**
+   * new, changed or same against the previous run
+   */
+  status: string;
+  size: number;
+  previous_size?: number | null;
+  jaccard?: number | null;
+  joined?: number | null;
+  kenya_model?: number | null;
+  non_retweet_share?: number | null;
+  template?: boolean;
+  signals: string;
+  previously_flagged: boolean;
+  seen_before: boolean;
+  /**
+   * worth_a_look: the flag was news and went to IRM
+   */
+  alert: boolean;
+  band: string;
+  mode: string;
+  rule: string;
+  canary_id?: string | null;
+  adjudicated_at?: string | null;
+  members?: AccountId[];
+}
+
+/**
+ * X user id as string. Never a number: ids exceed 2^53.
+ */
+export interface GroupRow {
+  cid: number;
+  lineage: string;
+  size: number;
+  edges?: number;
+  kept: boolean;
+  kenya_model?: number | null;
+  trace_share: {
+    [k: string]: number;
+  };
+  non_retweet_share: number;
+  template: boolean;
+  /**
+   * flagged under the rule in `rule`, recomputed from daily_communities
+   */
+  flagged: boolean;
+  signals: string;
+  /**
+   * the persisted verdict for this community in this run; null when none was written
+   */
+  verdict: Verdict | null;
+}
+/**
+ * One leads verdict row (leads/kind=verdicts). Written for flagged groups only. TRIAGE, never a finding about the accounts.
+ */
+export interface GroupIndex {
+  kind: "group_index";
+  stamp: Stamp;
+  rule: LeadsRule;
+  /**
+   * false when leads/kind=verdicts could not be read; every verdict is then null
+   */
+  verdicts_read: boolean;
+  groups: GroupRow[];
+}
+/**
+ * The freshness stamp and the parameters, shown on every view. Never omitted.
+ */
+export interface GroupDetail {
+  kind: "group_detail";
+  stamp: Stamp;
+  cid: number;
+  lineage: string;
+  size: number;
+  /**
+   * post openings (first 60 characters, lowercased, links and mentions dropped) that 2+ members posted in the window
+   *
+   * @maxItems 25
+   */
+  shared_wording: {
+    frame: string;
+    accounts: number;
+    posts: number;
+    ids: AccountId[];
+    example: PostRef;
+  }[];
+  /**
+   * originals the most members reposted in the window. Author and text come from the original when it is in the corpus, else the text is the repost's own
+   *
+   * @maxItems 25
+   */
+  retweeted: {
+    post_id: PostId;
+    members: number;
+    reposts: number;
+    in_corpus: boolean;
+    author_id: string | null;
+    author_handle: string | null;
+    text: string | null;
+    created_at: string | null;
+  }[];
+  /**
+   * @maxItems 25
+   */
+  links: {
+    url: string;
+    domain: string;
+    members: number;
+    posts: number;
+  }[];
+  /**
+   * member id to their latest non-repost posts in the window, at most 5
+   */
+  member_posts: {
+    /**
+     * @maxItems 5
+     */
+    [k: string]:
+      | []
+      | [PostRef]
+      | [PostRef, PostRef]
+      | [PostRef, PostRef, PostRef]
+      | [PostRef, PostRef, PostRef, PostRef]
+      | [PostRef, PostRef, PostRef, PostRef, PostRef];
+  };
+}
+/**
+ * The freshness stamp and the parameters, shown on every view. Never omitted.
+ */
+export interface LeadsHistory {
+  kind: "leads_history";
+  stamp: Stamp;
+  days: number;
+  rule: LeadsRule;
+  /**
+   * newest listing run first
+   */
+  verdicts: Verdict[];
+}
+/**
+ * The freshness stamp and the parameters, shown on every view. Never omitted.
+ */
+export interface CanaryHistory {
+  kind: "canary_history";
+  stamp: Stamp;
+  /**
+   * newest first
+   */
+  checks: {
+    checked_at: string;
+    canary_id: string;
+    window_id: string;
+    rule: string | null;
+    text_trace?: boolean | null;
+    planted: number;
+    in_graph: number;
+    community?: number | null;
+    together: number;
+    community_size: number | null;
+    kept: boolean;
+    flagged: boolean;
+    detected: boolean;
+    signals: string | null;
+    band: string | null;
+  }[];
+}
+/**
+ * The freshness stamp and the parameters, shown on every view. Never omitted.
+ */
+export interface LineageHistory {
+  kind: "lineage_history";
+  stamp: Stamp;
+  /**
+   * below this a predecessor is not the same group
+   */
+  min_jaccard: number;
+  /**
+   * newest first; every community of each run, columns
+   */
+  runs: {
+    run_id: string;
+    window_end: string;
+    cid: number[];
+    size: number[];
+    kept: boolean[];
+    flagged: boolean[];
+    non_retweet_share: number[];
+    previous_cid: (number | null)[];
+    jaccard: (number | null)[];
+  }[];
+}
+/**
+ * The freshness stamp and the parameters, shown on every view. Never omitted.
+ */

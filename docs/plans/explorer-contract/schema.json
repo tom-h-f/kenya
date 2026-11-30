@@ -10,7 +10,9 @@
     {"$ref": "#/$defs/Evidence"}, {"$ref": "#/$defs/AccountShard"}, {"$ref": "#/$defs/SearchAccounts"},
     {"$ref": "#/$defs/HashtagIndex"}, {"$ref": "#/$defs/HashtagShard"}, {"$ref": "#/$defs/LinkIndex"},
     {"$ref": "#/$defs/TopicIndex"}, {"$ref": "#/$defs/TopicDetail"}, {"$ref": "#/$defs/TimeCollection"},
-    {"$ref": "#/$defs/TimePipeline"}, {"$ref": "#/$defs/TimeCoverage"}, {"$ref": "#/$defs/Changes"}
+    {"$ref": "#/$defs/TimePipeline"}, {"$ref": "#/$defs/TimeCoverage"}, {"$ref": "#/$defs/Changes"},
+    {"$ref": "#/$defs/GroupIndex"}, {"$ref": "#/$defs/GroupDetail"}, {"$ref": "#/$defs/LeadsHistory"},
+    {"$ref": "#/$defs/CanaryHistory"}, {"$ref": "#/$defs/LineageHistory"}
   ],
   "$defs": {
     "Files": {
@@ -37,6 +39,11 @@
         "time_pipeline": {"const": "explorer/v1/runs/{run}/time/pipeline.json"},
         "time_coverage": {"const": "explorer/v1/runs/{run}/time/coverage.json"},
         "changes": {"const": "explorer/v1/runs/{run}/time/changes.json"},
+        "group_index": {"const": "explorer/v1/runs/{run}/groups/index.json", "description": "private view: every community of the run with its leads signals and verdict"},
+        "group_detail": {"const": "explorer/v1/runs/{run}/groups/g{cid}.json", "description": "private view: one kept community's shared wording, retweeted originals, links and member posts"},
+        "leads_history": {"const": "explorer/v1/runs/{run}/history/leads.json", "description": "private view: leads verdict rows of the last days, with member ids"},
+        "canary_history": {"const": "explorer/v1/runs/{run}/history/canary.json", "description": "private view: every weekly canary check"},
+        "lineage_history": {"const": "explorer/v1/runs/{run}/history/lineage.json", "description": "private view: communities of recent runs and each one's best predecessor"},
         "slice_accounts": {"const": "explorer/v1/runs/{run}/slices/accounts.parquet"},
         "slice_edges": {"const": "explorer/v1/runs/{run}/slices/edges.parquet"},
         "slice_posts": {"const": "explorer/v1/runs/{run}/slices/posts.parquet"},
@@ -424,6 +431,655 @@
           "properties": {"status": {"enum": ["continuing", "new", "vanished", "split", "merged"]}, "lineage": {"type": "string"}, "cid": {"type": ["integer", "null"]}, "previous_cid": {"type": ["integer", "null"]},
             "size": {"type": ["integer", "null"]}, "previous_size": {"type": ["integer", "null"]}, "jaccard": {"type": ["number", "null"]}, "joined": {"type": "integer"}, "left": {"type": "integer"}}, "additionalProperties": false}}
       }, "additionalProperties": false
+    },
+    "LeadsRule": {
+      "type": "object",
+      "description": "the leads rule constants this bundle was built with (kma.leads_rule)",
+      "required": [
+        "version",
+        "non_retweet_share",
+        "memory_days",
+        "seen_jaccard",
+        "push_min_size"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "non_retweet_share": {
+          "type": "number"
+        },
+        "memory_days": {
+          "type": "integer"
+        },
+        "seen_jaccard": {
+          "type": "number"
+        },
+        "push_min_size": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Verdict": {
+      "description": "One leads verdict row (leads/kind=verdicts). Written for flagged groups only. TRIAGE, never a finding about the accounts.",
+      "type": "object",
+      "required": [
+        "listing_run",
+        "candidate_id",
+        "cid",
+        "status",
+        "size",
+        "alert",
+        "seen_before",
+        "previously_flagged",
+        "band",
+        "mode",
+        "rule",
+        "signals"
+      ],
+      "properties": {
+        "listing_run": {
+          "type": "string",
+          "description": "the daily run whose communities were judged"
+        },
+        "previous_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_id": {
+          "type": "string"
+        },
+        "cid": {
+          "type": "integer",
+          "description": "community id within listing_run"
+        },
+        "status": {
+          "type": "string",
+          "description": "new, changed or same against the previous run"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "previous_size": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "jaccard": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "joined": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kenya_model": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "non_retweet_share": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "template": {
+          "type": "boolean"
+        },
+        "signals": {
+          "type": "string"
+        },
+        "previously_flagged": {
+          "type": "boolean"
+        },
+        "seen_before": {
+          "type": "boolean"
+        },
+        "alert": {
+          "type": "boolean",
+          "description": "worth_a_look: the flag was news and went to IRM"
+        },
+        "band": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "canary_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "adjudicated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountId"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GroupRow": {
+      "type": "object",
+      "required": [
+        "cid",
+        "lineage",
+        "size",
+        "kept",
+        "trace_share",
+        "non_retweet_share",
+        "template",
+        "flagged",
+        "signals",
+        "verdict"
+      ],
+      "properties": {
+        "cid": {
+          "type": "integer"
+        },
+        "lineage": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "edges": {
+          "type": "integer"
+        },
+        "kept": {
+          "type": "boolean"
+        },
+        "kenya_model": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "trace_share": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "non_retweet_share": {
+          "type": "number"
+        },
+        "template": {
+          "type": "boolean"
+        },
+        "flagged": {
+          "type": "boolean",
+          "description": "flagged under the rule in `rule`, recomputed from daily_communities"
+        },
+        "signals": {
+          "type": "string"
+        },
+        "verdict": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Verdict"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "the persisted verdict for this community in this run; null when none was written"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GroupIndex": {
+      "type": "object",
+      "required": [
+        "kind",
+        "stamp",
+        "rule",
+        "verdicts_read",
+        "groups"
+      ],
+      "properties": {
+        "kind": {
+          "const": "group_index"
+        },
+        "stamp": {
+          "$ref": "#/$defs/Stamp"
+        },
+        "rule": {
+          "$ref": "#/$defs/LeadsRule"
+        },
+        "verdicts_read": {
+          "type": "boolean",
+          "description": "false when leads/kind=verdicts could not be read; every verdict is then null"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupRow"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GroupDetail": {
+      "type": "object",
+      "required": [
+        "kind",
+        "stamp",
+        "cid",
+        "lineage",
+        "size",
+        "shared_wording",
+        "retweeted",
+        "links",
+        "member_posts"
+      ],
+      "properties": {
+        "kind": {
+          "const": "group_detail"
+        },
+        "stamp": {
+          "$ref": "#/$defs/Stamp"
+        },
+        "cid": {
+          "type": "integer"
+        },
+        "lineage": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "shared_wording": {
+          "type": "array",
+          "maxItems": 25,
+          "description": "post openings (first 60 characters, lowercased, links and mentions dropped) that 2+ members posted in the window",
+          "items": {
+            "type": "object",
+            "required": [
+              "frame",
+              "accounts",
+              "posts",
+              "ids",
+              "example"
+            ],
+            "properties": {
+              "frame": {
+                "type": "string"
+              },
+              "accounts": {
+                "type": "integer"
+              },
+              "posts": {
+                "type": "integer"
+              },
+              "ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/AccountId"
+                }
+              },
+              "example": {
+                "$ref": "#/$defs/PostRef"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "retweeted": {
+          "type": "array",
+          "maxItems": 25,
+          "description": "originals the most members reposted in the window. Author and text come from the original when it is in the corpus, else the text is the repost's own",
+          "items": {
+            "type": "object",
+            "required": [
+              "post_id",
+              "members",
+              "reposts",
+              "in_corpus",
+              "author_id",
+              "author_handle",
+              "text",
+              "created_at"
+            ],
+            "properties": {
+              "post_id": {
+                "$ref": "#/$defs/PostId"
+              },
+              "members": {
+                "type": "integer"
+              },
+              "reposts": {
+                "type": "integer"
+              },
+              "in_corpus": {
+                "type": "boolean"
+              },
+              "author_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author_handle": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 25,
+          "items": {
+            "type": "object",
+            "required": [
+              "url",
+              "domain",
+              "members",
+              "posts"
+            ],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "domain": {
+                "type": "string"
+              },
+              "members": {
+                "type": "integer"
+              },
+              "posts": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "member_posts": {
+          "type": "object",
+          "description": "member id to their latest non-repost posts in the window, at most 5",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/$defs/PostRef"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LeadsHistory": {
+      "type": "object",
+      "required": [
+        "kind",
+        "stamp",
+        "days",
+        "rule",
+        "verdicts"
+      ],
+      "properties": {
+        "kind": {
+          "const": "leads_history"
+        },
+        "stamp": {
+          "$ref": "#/$defs/Stamp"
+        },
+        "days": {
+          "type": "integer"
+        },
+        "rule": {
+          "$ref": "#/$defs/LeadsRule"
+        },
+        "verdicts": {
+          "type": "array",
+          "description": "newest listing run first",
+          "items": {
+            "$ref": "#/$defs/Verdict"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CanaryHistory": {
+      "type": "object",
+      "required": [
+        "kind",
+        "stamp",
+        "checks"
+      ],
+      "properties": {
+        "kind": {
+          "const": "canary_history"
+        },
+        "stamp": {
+          "$ref": "#/$defs/Stamp"
+        },
+        "checks": {
+          "type": "array",
+          "description": "newest first",
+          "items": {
+            "type": "object",
+            "required": [
+              "checked_at",
+              "canary_id",
+              "window_id",
+              "planted",
+              "in_graph",
+              "together",
+              "community_size",
+              "kept",
+              "flagged",
+              "detected",
+              "signals",
+              "band",
+              "rule"
+            ],
+            "properties": {
+              "checked_at": {
+                "type": "string"
+              },
+              "canary_id": {
+                "type": "string"
+              },
+              "window_id": {
+                "type": "string"
+              },
+              "rule": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text_trace": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "planted": {
+                "type": "integer"
+              },
+              "in_graph": {
+                "type": "integer"
+              },
+              "community": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "together": {
+                "type": "number"
+              },
+              "community_size": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kept": {
+                "type": "boolean"
+              },
+              "flagged": {
+                "type": "boolean"
+              },
+              "detected": {
+                "type": "boolean"
+              },
+              "signals": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "band": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LineageHistory": {
+      "type": "object",
+      "required": [
+        "kind",
+        "stamp",
+        "min_jaccard",
+        "runs"
+      ],
+      "properties": {
+        "kind": {
+          "const": "lineage_history"
+        },
+        "stamp": {
+          "$ref": "#/$defs/Stamp"
+        },
+        "min_jaccard": {
+          "type": "number",
+          "description": "below this a predecessor is not the same group"
+        },
+        "runs": {
+          "type": "array",
+          "description": "newest first; every community of each run, columns",
+          "items": {
+            "type": "object",
+            "required": [
+              "run_id",
+              "window_end",
+              "cid",
+              "size",
+              "kept",
+              "flagged",
+              "non_retweet_share",
+              "previous_cid",
+              "jaccard"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "window_end": {
+                "type": "string"
+              },
+              "cid": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "kept": {
+                "type": "array",
+                "items": {
+                  "type": "boolean"
+                }
+              },
+              "flagged": {
+                "type": "array",
+                "items": {
+                  "type": "boolean"
+                }
+              },
+              "non_retweet_share": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "previous_cid": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "jaccard": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

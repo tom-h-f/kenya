@@ -65,3 +65,11 @@ which stay. This document keeps them apart.
   (`assert_explorer_safe`).
 - Site: `tests/language.test.ts` lints all static copy. Every network, community and
   account view carries the method caveat.
+
+## Private views (2026-12-01)
+
+`kma.explorer_export --private` adds the leads verdicts, canary checks and group
+lineage to the bundle (`docs/plans/2026-12-01-explorer-refactor.md`). They are for a
+site behind a login only. With them, flagged and alert status per group and the
+member ids of past flagged groups reach the bundle. Everything under "Stays out" above
+still holds.

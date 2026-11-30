@@ -17,7 +17,9 @@ const KIND_TO_DEF: Record<string, string> = {
   account_shard: "AccountShard", search_accounts: "SearchAccounts", hashtag_index: "HashtagIndex",
   hashtag_shard: "HashtagShard", link_index: "LinkIndex", topic_index: "TopicIndex",
   topic_detail: "TopicDetail", time_collection: "TimeCollection", time_pipeline: "TimePipeline",
-  time_coverage: "TimeCoverage", changes: "Changes",
+  time_coverage: "TimeCoverage", changes: "Changes", group_index: "GroupIndex",
+  group_detail: "GroupDetail", leads_history: "LeadsHistory", canary_history: "CanaryHistory",
+  lineage_history: "LineageHistory",
 };
 
 function* walk(dir: string): Generator<string> {
