@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-RULE_VERSION = "rule-2026-11-11"
+RULE_VERSION = "rule-2026-12-01"
 ADJUDICATOR = "rule"
 
 NON_RETWEET_SHARE = 0.5
@@ -48,14 +48,18 @@ SEEN_JACCARD = 0.5
 
 # Alerts on groups this size or larger push to a phone; smaller ones land in
 # IRM without a push. Over the 20 runs to 2026-11-11 the memory-applied rule
-# gave 23 alerts: 17 from groups of 4-7 accounts, 6 from 8 or more.
-PUSH_MIN_SIZE = 8
+# gave 23 alerts: 17 from groups of 4-7 accounts, 6 from 8 or more. None since
+# 2026-12-01: the split partition flags about 20 groups a day and would push
+# about 5, so every alert is info until a read of its flagged groups sets a
+# line (investigations/2026-12-01-giant-communities).
+PUSH_MIN_SIZE: int | None = None
 LARGE = "large"
 SMALL = "small"
 
 
 def band(size: int) -> str:
-    return LARGE if size >= PUSH_MIN_SIZE else SMALL
+    return LARGE if PUSH_MIN_SIZE is not None and size >= PUSH_MIN_SIZE else SMALL
+
 
 FLAGGED = "rule_flagged"
 CLEAR = "rule_clear"

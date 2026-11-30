@@ -7,7 +7,8 @@ per-component and PageRank), but it hands the whole top 500 to one dense block.
 So what is REPORTED changes:
 
 1. Leiden communities over the fused graph (modularity, resolution 1, seed 0 -
-   the library defaults, not a tuned value).
+   the library defaults, not a tuned value), with any community over
+   `MAX_SIZE` split again on its own subgraph.
 2. Within each community of at least `min_size` accounts, the paper's measure
    applied to the group: the leading eigenvector of its induced subgraph.
 3. Communities in order of that subgraph's leading eigenvalue, each giving its
@@ -60,6 +61,13 @@ PER_GROUP = 25
 MIN_SIZE = 4
 RESOLUTION = 1.0
 SEED = 0
+# Communities over this size are partitioned again on their own subgraph.
+# Modularity at resolution 1 returned 6-18 communities of 100+ accounts in
+# every daily run, and a planted 20-account group inside one is averaged away:
+# the production partition caught a 20-account canary 6 times in 15, the split
+# 15 in 15 (investigations/2026-12-01-giant-communities).
+MAX_SIZE = 100
+PARTITION = f"leiden-modularity-split{MAX_SIZE}"
 
 
 @dataclass
@@ -72,12 +80,9 @@ class Report:
     """The accounts the triage budget buys, in listing order."""
 
 
-def communities(graph: nx.Graph, resolution: float = RESOLUTION, seed: int = SEED) -> dict[str, int]:
-    """Leiden (modularity) membership, account -> community id.
-
-    Ids are arbitrary and NOT stable across runs; match communities between
-    runs by membership overlap, never by id.
-    """
+def leiden(graph: nx.Graph, resolution: float = RESOLUTION, seed: int = SEED,
+           n_iterations: int = 2) -> dict[str, int]:
+    """Leiden (modularity) membership, account -> community id."""
     import igraph as ig
     import leidenalg as la
 
@@ -87,10 +92,46 @@ def communities(graph: nx.Graph, resolution: float = RESOLUTION, seed: int = SEE
     index = {n: k for k, n in enumerate(names)}
     g = ig.Graph(n=len(names), edges=[(index[a], index[b]) for a, b in graph.edges()])
     part = la.find_partition(
-        g, la.RBConfigurationVertexPartition, resolution_parameter=resolution, seed=seed
+        g, la.RBConfigurationVertexPartition, resolution_parameter=resolution, seed=seed,
+        n_iterations=n_iterations,
     )
     return {names[v]: c for c, members in enumerate(part) for v in members}
 
+
+def split(graph: nx.Graph, member: dict[str, int], max_size: int,
+          seed: int = SEED) -> dict[str, int]:
+    """Re-partition every community over `max_size` on its induced subgraph,
+    recursively, until it is under the cap or Leiden returns it whole."""
+    groups: dict[int, list] = {}
+    for node, c in member.items():
+        groups.setdefault(c, []).append(node)
+    work = list(groups.values())
+    out: dict[str, int] = {}
+    next_id = 0
+    while work:
+        nodes = work.pop()
+        parts: dict[int, list] = {}
+        if len(nodes) > max_size:
+            for node, c in leiden(graph.subgraph(nodes), seed=seed, n_iterations=-1).items():
+                parts.setdefault(c, []).append(node)
+        if len(parts) > 1:
+            work.extend(parts.values())
+            continue
+        out.update(dict.fromkeys(nodes, next_id))
+        next_id += 1
+    return out
+
+
+def communities(graph: nx.Graph, resolution: float = RESOLUTION, seed: int = SEED,
+                max_size: int | None = MAX_SIZE) -> dict[str, int]:
+    """Leiden (modularity) membership with oversized communities split,
+    account -> community id. `max_size=None` is the unsplit partition.
+
+    Ids are arbitrary and NOT stable across runs; match communities between
+    runs by membership overlap, never by id.
+    """
+    member = leiden(graph, resolution, seed)
+    return split(graph, member, max_size, seed) if max_size else member
 
 def leading(graph: nx.Graph, nodes: list) -> tuple[float, np.ndarray]:
     """Leading eigenvalue and |eigenvector| of the unweighted adjacency."""
@@ -156,13 +197,14 @@ def report(
     min_kenya: float = MIN_KENYA,
     resolution: float = RESOLUTION,
     seed: int = SEED,
+    max_size: int | None = MAX_SIZE,
 ) -> Report:
     """Communities, within-community scores, relevance filter, listing.
 
     `kenya` is `model_kenya_share`'s frame, indexed by user_id; None skips the
     relevance filter entirely (every community kept, flagged unscored).
     """
-    member = communities(graph, resolution, seed)
+    member = communities(graph, resolution, seed, max_size)
     groups = pd.Series(member, name="community").rename_axis("user_id").reset_index()
     sizes = groups["community"].value_counts()
 

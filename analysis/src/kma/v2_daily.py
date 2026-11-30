@@ -357,10 +357,15 @@ def rank(
 
     tag = {"run_id": run_id, "window_id": w.id, "window_end": w.end.isoformat(),
            "window_days": w.days}
+    # What `leads_run` compares before diffing two runs' memberships: a run is
+    # only judged against an earlier one built the same way.
+    signature = {"partition": coord2_communities.PARTITION, "min_entities": min_entities,
+                 "text_threshold": text_threshold, "text_overlap": text_overlap}
     tables = {
         "accounts": listed.assign(**tag),
         "communities": communities_out.assign(**tag),
-        "members": rep.members[["user_id", "community", "within_score", "centrality"]].assign(**tag),
+        "members": rep.members[["user_id", "community", "within_score", "centrality"]].assign(
+            **tag, **signature),
         "edges": edges.assign(**tag),
     }
     if not evidence.empty:
@@ -392,6 +397,7 @@ def rank(
         "text_threshold": text_threshold,
         "text_overlap": text_overlap,
         "min_entities": min_entities,
+        "partition": coord2_communities.PARTITION,
         "min_kenya": min_kenya,
         **{f"edges_{r['trace']}": int(r["edges"]) for _, r in sizes.iterrows()},
         **{k: round(v, 1) for k, v in timings.items()},

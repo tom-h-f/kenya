@@ -120,7 +120,7 @@ class Window:
 
 def judge(con, view, graph, glob, kenya, member: dict):
     original = coord2_communities.communities
-    coord2_communities.communities = lambda g, resolution, seed: member
+    coord2_communities.communities = lambda *_a, **_k: member
     try:
         rep = coord2_communities.report(graph, glob, kenya=kenya)
     finally:

@@ -29,12 +29,18 @@ predecessor was not flagged, and no group alerted in the last 14 days shares
 half its members. Every new or changed community is checked: the budget of
 ten was the model's cost bound and does not apply.
 
-Alerts split by size: 8 or more accounts push to a phone
-(`CloudKenyaCampaignFlagged`), 4-7 land in IRM as info
+Alerts split by size at `leads_rule.PUSH_MIN_SIZE`: groups at or over it push
+to a phone (`CloudKenyaCampaignFlagged`), smaller ones land in IRM as info
 (`CloudKenyaSmallGroupFlagged`). Over the 20 daily runs to 2026-11-11 the rule
-gave 23 alerts, 6 of them 8+ accounts, on 5 of the 20 days. The 0.5 share and
-the 8-account line were chosen on that backtest; whether flagged groups are
-campaigns has not been labelled. Read an alert with
+gave 23 alerts at an 8-account line, 6 of them 8+ accounts, on 5 of the 20 days.
+
+Since 2026-12-01 the line is `None`: every alert is info. The daily partition
+now splits any community over 100 accounts (`coord2_communities.MAX_SIZE`),
+which took the canary from 6 of 15 detected to 15 of 15 and ended blob alerts,
+but flags about 20 groups a day and would push about 5
+(`analysis/investigations/2026-12-01-giant-communities/findings.md`). The push
+line comes back once a read of those flagged groups says where it belongs.
+Whether flagged groups are campaigns has not been labelled. Read an alert with
 `uv run kma-leads alerts --days 2` on `cloud`: handles and sample posts for
 each alerted group.
 

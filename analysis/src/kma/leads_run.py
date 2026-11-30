@@ -66,7 +66,7 @@ LEADS_PREFIX = f"leads/platform={PLATFORM}"
 
 # Parameters that make two listings comparable. Only those present on a run
 # are compared, so the v1 stand-in, which has none, compares run to run.
-SIGNATURE = ("min_entities", "text_threshold", "text_overlap", "window_days")
+SIGNATURE = ("partition", "min_entities", "text_threshold", "text_overlap", "window_days")
 
 # A synthetic canary's member ids look like `canary:<canary_id>:<n>`. The
 # contract with workstream C is in docs/analysis/leads.md.

@@ -103,10 +103,18 @@ def test_a_different_group_with_one_shared_member_still_alerts():
     assert j["alert"].tolist() == [True]
 
 
-def test_size_decides_the_band():
+def test_size_decides_the_band(monkeypatch):
+    monkeypatch.setattr(leads_rule, "PUSH_MIN_SIZE", 8)
     j = leads_rule.judge(diff({"group": 3, "size": 7}, {"group": 4, "size": 8}),
                          communities(text_group(3), text_group(4)), None)
     assert j["band"].tolist() == [leads_rule.SMALL, leads_rule.LARGE]
+
+
+def test_with_pushes_off_every_alert_is_small():
+    assert leads_rule.PUSH_MIN_SIZE is None
+    j = leads_rule.judge(diff({"group": 3, "size": 7}, {"group": 4, "size": 80}),
+                         communities(text_group(3), text_group(4)), None)
+    assert j["band"].tolist() == [leads_rule.SMALL, leads_rule.SMALL]
 
 
 # -- gauge and rows -----------------------------------------------------------
@@ -168,7 +176,7 @@ def test_a_planted_group_landing_together_in_a_flagged_community_is_detected():
     members = pd.DataFrame({"user_id": planted + ["real"], "community": [7, 7, 7, 2, 7]})
     out = canary_check.evaluate(planted, members, communities(text_group(7, size=20)))
     assert out["detected"] and out["community"] == 7 and out["together"] == 0.75
-    assert out["band"] == leads_rule.LARGE
+    assert out["band"] == leads_rule.band(20)
 
 
 def test_a_planted_group_in_a_retweet_only_community_is_not_detected():

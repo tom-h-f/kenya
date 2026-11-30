@@ -96,6 +96,42 @@ def test_every_member_keeps_the_papers_global_score():
         assert got[user] == pytest.approx(glob[user])
 
 
+def _bridged(n: int) -> nx.Graph:
+    """Two n-cliques joined by one edge."""
+    graph = nx.Graph()
+    graph.add_edges_from(_clique("a", n) + _clique("b", n) + [("a0", "b0")])
+    return graph
+
+
+def test_an_oversized_community_is_split_on_its_own_subgraph():
+    graph = _bridged(60)
+    member = coord2_communities.split(graph, dict.fromkeys(graph.nodes, 0), max_size=100)
+    groups = pd.Series(member).groupby(lambda n: n[0]).nunique()
+    assert groups.to_dict() == {"a": 1, "b": 1}
+    assert member["a1"] != member["b1"]
+
+
+def test_a_community_under_the_cap_is_left_whole():
+    graph = _bridged(60)
+    member = coord2_communities.split(graph, dict.fromkeys(graph.nodes, 0), max_size=120)
+    assert set(member.values()) == {0}
+
+
+def test_a_community_leiden_cannot_split_stays_whole_over_the_cap():
+    graph = nx.Graph(_clique("c", 30))
+    member = coord2_communities.split(graph, dict.fromkeys(graph.nodes, 0), max_size=10)
+    assert len(set(member.values())) == 1
+
+
+def test_the_report_has_no_splittable_community_over_the_cap():
+    graph = _bridged(60)
+    for _, _, d in graph.edges(data=True):
+        d["traces"] = {"co_retweet"}
+    glob = coord2.centrality(graph)
+    rep = coord2_communities.report(graph, glob, kenya=None, max_size=100)
+    assert rep.communities["size"].tolist() == [60, 60]
+
+
 def _uri(root):
     def uri(key: str) -> str:
         path = root / key
@@ -122,6 +158,16 @@ def test_rank_writes_every_table_under_the_daily_kinds(tmp_path):
         frame = pd.read_parquet(tmp_path / key)
         assert set(frame["window_id"]) == {"daily-2026-09-21-90d"}
         assert set(frame["run_id"]) == {"20260922T033000Z"}
+
+
+def test_member_rows_carry_what_leads_compares(tmp_path):
+    result = _rank(tmp_path)
+    members = pd.read_parquet(tmp_path / result.keys["members"])
+    assert set(members["partition"]) == {coord2_communities.PARTITION}
+    for col in ("min_entities", "text_threshold", "text_overlap", "window_days"):
+        assert col in members.columns
+    runs = pd.read_parquet(tmp_path / result.keys["runs"])
+    assert runs.iloc[0]["partition"] == coord2_communities.PARTITION
 
 
 def test_the_run_row_carries_trace_sizes_and_counts(tmp_path):

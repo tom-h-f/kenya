@@ -129,20 +129,10 @@ def window_networks(
 
 
 def communities(graph: nx.Graph, *, resolution: float = 1.0, seed: int = 0) -> dict[str, int]:
-    """Leiden (modularity) communities, as in the production community report."""
-    import igraph as ig
-    import leidenalg as la
+    """Leiden communities, as in the production community report."""
+    from kma import coord2_communities
 
-    names = list(graph.nodes)
-    if not names:
-        return {}
-    index = {n: k for k, n in enumerate(names)}
-    g = ig.Graph(n=len(names), edges=[(index[a], index[b]) for a, b in graph.edges()])
-    part = la.find_partition(
-        g, la.RBConfigurationVertexPartition, resolution_parameter=resolution, seed=seed
-    )
-    return {names[v]: c for c, members in enumerate(part) for v in members}
-
+    return coord2_communities.communities(graph, resolution, seed)
 
 def _leading(graph: nx.Graph, nodes: list) -> tuple[float, np.ndarray]:
     sub = graph.subgraph(nodes)
