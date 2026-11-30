@@ -68,3 +68,31 @@ none are template-labelled; all pass on non-retweet share alone. Whether they
 are campaigns is unlabelled, same as before. The rule's 0.5 share was chosen on
 production's partition, where a group had to be big and text-heavy to pass;
 small split groups pass it far more easily.
+
+## Blind read of flagged groups (2026-11-30)
+
+`05_dossiers.py` drew a stratified sample of A100-flagged groups from the
+11-22, 11-25 and 11-28 windows: 15 dossiers, with no group of 50-99 flagged in
+those windows. Each was read with size, share and signals hidden, and the
+verdicts were written to `verdicts.csv` before unblinding. These are model
+verdicts, not Tom's labels.
+
+| size | groups | scripted | open campaign | media/news | organic |
+|---|---|---|---|---|---|
+| 4-11 | 7 | 0 | 1 | 0 | 6 |
+| 15-23 | 6 | 2 | 2 | 2 | 0 |
+| 43-46 | 2 | 0 | 0 | 1 | 1 |
+
+- Scripted: identical reply lines for a Nairobi governor hopeful across
+  accounts (#KarauriThePeoplesCaptain x93). One of the two also carries
+  paid-style issue hashtags and a betting promo, which reads as an
+  influencer-for-hire network.
+- Open campaign: Sifuna / Linda Mwananchi hashtag days, and a
+  #RemindThem / #FreeTwahaMwaipaya activist group.
+- Nothing off-domain: every group was Kenyan politics or news.
+- Non-retweet share does not separate anything: 13 of 15 sit at 0.95-1.00.
+  Size does, weakly: every coordinated group bar one is 17-23 accounts.
+
+Simulated steady-state alerts (11-17..11-28) under A100: 5.7 a day in total.
+Pushes per day by line: 8+ gives 4.8, 15+ gives 3.2, 20+ gives 2.6, and 15-30
+gives 1.8.
