@@ -17,6 +17,7 @@ import pytest
 
 from kma import explorer_build as eb
 from kma import explorer_export as ex
+from kma import explorer_groups as eg
 
 RUN_ID = "20261010T031500Z"
 NOW = datetime(2026, 10, 10, 3, 52, tzinfo=timezone.utc)
@@ -202,7 +203,7 @@ def test_the_bundle_holds_exactly_the_kept_communities(tmp_path):
     assert "top_hashtags" not in dropped and "top_domains" not in dropped
     assert all(D_ not in json.dumps(doc) for doc in bundle.files.values() for D_ in D)
     assert bundle.members == set(A + B)
-    assert {u["view"] for u in manifest["unavailable"]} == {"topic_index", "time_coverage"}
+    assert {u["view"] for u in manifest["unavailable"]} == {"topic_index", "time_coverage", *eg.VIEWS}
 
 
 def test_drawn_and_thin_edges_split_on_the_default_rule(tmp_path):
