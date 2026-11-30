@@ -308,6 +308,21 @@ upload. Files under `runs/{run}/` go first, `manifest.json` last, then runs past
 A failure before the manifest leaves the previous run live. Remove an account by adding its id to
 `explorer/denylist.txt`; it is gone from every file on the next run.
 
+### Private views
+
+`--private` adds the leads, canary and lineage files
+(`docs/plans/2026-12-01-explorer-refactor.md`). They carry the leads verdicts and the
+member ids of past flagged groups, so add the flag to `ExecStart` only once
+`kenya.tomfr.net` is behind Cloudflare Access. Without it the five views are listed as
+unavailable and the bundle is as before.
+
+Measured 2026-11-30 on `cloud`, `--out-dir --private --no-text-evidence`, run
+`20261130T033002Z` (pre-split partition, 4 kept communities, 1,534 members): wall 454 s,
+peak RSS 2,007 MB; verdicts read 0.5 s, canary 0.3 s, 29 earlier runs for lineage 11.5 s.
+Private files: `groups/` 1.15 MB (4 details of 9-403 KB), `history/` 0.21 MB (44 verdicts,
+30 runs of lineage). The split partition keeps about 57 communities a day; their detail
+files are not measured yet.
+
 ### Measured on `cloud` (2026-10-11, `--out-dir`, branch `fix/flagged-cleanup`, 4 vCPU, 15 GiB)
 
 Window `daily-2026-10-10-21d`, run `20261011T092537Z` (a daily written before the template columns, so
