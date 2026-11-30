@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from kma import (bench, canary, canary_check, coord2, coord2_communities, coord2_run, db,
+from kma import (canary, canary_check, coord2, coord2_communities, coord2_run, db,
                  leads_rule, v2_daily, window)
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -50,24 +50,57 @@ def own_share(graph, planted: list[str]) -> float | None:
     return round(sum(t in NON_RETWEET for t in labels) / len(labels), 3)
 
 
-def build(con, w, manifest, has_text: bool, plant):
-    threshold = v2_daily.TEXT_THRESHOLD if has_text else None
-    overlap = coord2.TEXT_MIN_OVERLAP if has_text else None
-    posts = plant.posts if plant is not None else None
-    nets, _, view = coord2_run.snapshot_networks(
-        con, w.id, text_threshold=threshold, text_overlap=overlap, manifest=manifest,
-        transform_view=(lambda v: canary.inject_view(con, v, posts)) if posts is not None else None,
-    )
-    if posts is not None:
-        extra = canary.text_edges(posts, threshold=threshold or 0.85, overlap=overlap)
-        if not extra.empty:
-            nets["text_similarity"] = pd.concat(
-                [nets.get("text_similarity", pd.DataFrame(columns=extra.columns)), extra],
-                ignore_index=True)
-    graph = coord2.fuse(nets)
-    glob = coord2.centrality(graph)
-    kenya = coord2_communities.model_kenya_share(con, view, [str(n) for n in graph.nodes])
-    return graph, glob, kenya, view
+class Window:
+    """One window's inputs, read from R2 once: the posts view cached to local
+    parquet, the persisted text trace and the clean graph's relevance shares.
+    Canary accounts have no scored posts, so the clean shares are exactly what
+    `model_kenya_share` returns with a plant injected."""
+
+    def __init__(self, con, w, manifest, has_text: bool, cache: Path):
+        self.con, self.w, self.manifest = con, w, manifest
+        self.threshold = v2_daily.TEXT_THRESHOLD if has_text else None
+        self.overlap = coord2.TEXT_MIN_OVERLAP if has_text else None
+        self.cache = cache
+        self.posts: str | None = None
+        self.text = (coord2_run.load_textsim(con, w.id, self.threshold, self.overlap)
+                     if has_text else None)
+        self.kenya = None
+
+    def _local(self, view: str) -> str:
+        if self.posts is None:
+            if not self.cache.exists():
+                t = time.monotonic()
+                self.con.execute(f"COPY (SELECT * FROM ({view})) TO '{self.cache}' (FORMAT parquet)")
+                log.info("cached posts view -> %s in %.0fs", self.cache, time.monotonic() - t)
+            self.posts = f"SELECT * FROM read_parquet('{self.cache}')"
+        return self.posts
+
+    def build(self, plant):
+        posts = plant.posts if plant is not None else None
+
+        def transform(v: str) -> str:
+            local = self._local(v)
+            return canary.inject_view(self.con, local, posts) if posts is not None else local
+
+        nets, _, view = coord2_run.snapshot_networks(
+            self.con, self.w.id, text_threshold=self.threshold, text_overlap=self.overlap,
+            manifest=self.manifest, transform_view=transform, text_edges=self.text,
+        )
+        if posts is not None:
+            extra = canary.text_edges(posts, threshold=self.threshold or 0.85,
+                                      overlap=self.overlap)
+            if not extra.empty:
+                nets["text_similarity"] = pd.concat(
+                    [nets.get("text_similarity", pd.DataFrame(columns=extra.columns)), extra],
+                    ignore_index=True)
+        graph = coord2.fuse(nets)
+        glob = coord2.centrality(graph)
+        if self.kenya is None:
+            if plant is not None:
+                raise RuntimeError("build the clean graph first")
+            self.kenya = coord2_communities.model_kenya_share(
+                self.con, view, [str(n) for n in graph.nodes])
+        return graph, glob, self.kenya, view
 
 
 def judge(con, view, graph, glob, kenya, member: dict):
@@ -108,18 +141,18 @@ def main() -> None:
     has_text = v2_daily.text_trace_exists(con, w.id)
     log.info("window %s text_trace=%s", w.id, has_text)
     planted_at = datetime.combine(w.end + timedelta(days=1), dtime(0), tzinfo=timezone.utc)
-    pinned = coord2.posts_view(bench.pinned_source(manifest, "posts"))
-    recent = (f"SELECT * FROM ({pinned}) WHERE created_at >= "
-              f"TIMESTAMPTZ '{(planted_at - timedelta(days=PLANT_DAYS)).isoformat()}'")
+    since = (planted_at - timedelta(days=PLANT_DAYS)).isoformat()
 
+    win = Window(con, w, manifest, has_text, (args.out / f"posts-{args.end}.parquet").resolve())
     plants = [(0, 0)] + ([] if args.clean_only else list(product(sizes, seeds)))
     rows, flagged_rows = [], []
     for size, cseed in plants:
         t = time.monotonic()
+        recent = f"SELECT * FROM ({win.posts}) WHERE created_at >= TIMESTAMPTZ '{since}'"
         plant = (canary.new(con, recent, canary_id=f"gc-{args.end}-{size}-{cseed}", size=size,
                             activity=canary_check.ACTIVITY, days=PLANT_DAYS, now=planted_at,
                             seed=cseed) if size else None)
-        graph, glob, kenya, view = build(con, w, manifest, has_text, plant)
+        graph, glob, kenya, view = win.build(plant)
         build_s = time.monotonic() - t
         log.info("plant size=%d seed=%d: %d nodes, %d edges, %.0fs", size, cseed,
                  graph.number_of_nodes(), graph.number_of_edges(), build_s)
