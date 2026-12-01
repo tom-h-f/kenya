@@ -312,16 +312,17 @@ A failure before the manifest leaves the previous run live. Remove an account by
 
 `--private` adds the leads, canary and lineage files
 (`docs/plans/2026-12-01-explorer-refactor.md`). They carry the leads verdicts and the
-member ids of past flagged groups, so add the flag to `ExecStart` only once
-`kenya.tomfr.net` is behind Cloudflare Access. Without it the five views are listed as
-unavailable and the bundle is as before.
+member ids of past flagged groups, so the flag belongs in `ExecStart` only while
+`kenya.tomfr.net` is behind Cloudflare Access (app `kenya`, policy "Tom only", since
+2026-12-01). Without it the five views are listed as unavailable and the bundle is as before.
 
 Measured 2026-11-30 on `cloud`, `--out-dir --private --no-text-evidence`, run
 `20261130T033002Z` (pre-split partition, 4 kept communities, 1,534 members): wall 454 s,
 peak RSS 2,007 MB; verdicts read 0.5 s, canary 0.3 s, 29 earlier runs for lineage 11.5 s.
 Private files: `groups/` 1.15 MB (4 details of 9-403 KB), `history/` 0.21 MB (44 verdicts,
-30 runs of lineage). The split partition keeps about 57 communities a day; their detail
-files are not measured yet.
+30 runs of lineage). Split partition, run `20261201T033002Z` (101 communities, 48 kept),
+`--private` with text evidence: wall 696 s, peak about 3.3 GB; `groups/` 1.96 MB
+(48 details, largest 128 KB), `history/` 0.21 MB, whole run 36 MB.
 
 ### Measured on `cloud` (2026-10-11, `--out-dir`, branch `fix/flagged-cleanup`, 4 vCPU, 15 GiB)
 

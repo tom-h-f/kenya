@@ -19,7 +19,7 @@ WorkingDirectory=/home/tom/kenya-monitor-2027/analysis
 # nothing else. The producer refuses to publish into the data bucket.
 EnvironmentFile=/etc/kma/v2-daily.env
 EnvironmentFile=/etc/kma/dashboard.env
-ExecStart=/home/tom/.local/bin/uv run --frozen --no-dev python -m kma.explorer_export
+ExecStart=/home/tom/.local/bin/uv run --frozen --no-dev python -m kma.explorer_export --private
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=kma-explorer-export

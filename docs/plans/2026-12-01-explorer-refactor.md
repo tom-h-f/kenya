@@ -68,7 +68,8 @@ New files per run, only with `--private` (below):
 
 Without `--private` these five views are listed as unavailable and the bundle
 is what it was. The flag exists because `kenya.tomfr.net` answered 200 with no
-login on 2026-11-30, so it is not private yet.
+login on 2026-11-30. Cloudflare Access went in front on 2026-12-01 and the unit
+now runs with `--private`.
 
 ### Site
 
