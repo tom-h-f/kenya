@@ -497,8 +497,29 @@ def hot_objects(
     #
     # `hydrate` costs one API call per id, so the budget is small and spending
     # it on the right ids matters more than raising it.
+    #
+    # `known` scans every post id ever collected. From pi0 that read failed on
+    # every snowball pass from 2026-10-28 to 2026-12-01 (R2 timeouts), and it
+    # took the retweeter and conversation arms down with it. When that read
+    # fails, hydration is skipped for the pass and the other arms still run.
     censused_ever = census.censused_ever_expr(con, engagements_view, "refs.ref")
-    missing = [
+    try:
+        missing = select_missing(con, base, censused_ever, hydrate_limit)
+    except duckdb.IOException as exc:
+        log.warning("hydration selection failed, skipping hydration this pass: %s",
+                    str(exc).splitlines()[0])
+        missing = []
+        if stats is not None:
+            stats["hydrate_selection_failed"] = 1
+    if stats is not None:
+        stats["selected_conversations"] = len(conversations)
+        stats["selected_missing"] = len(missing)
+    return retweeted, conversations, missing
+
+
+def select_missing(con: duckdb.DuckDBPyConnection, base: str, censused_ever: str,
+                   hydrate_limit: int) -> list[str]:
+    return [
         r[0]
         for r in con.sql(
             base
@@ -527,10 +548,6 @@ def hot_objects(
             """
         ).fetchall()
     ]
-    if stats is not None:
-        stats["selected_conversations"] = len(conversations)
-        stats["selected_missing"] = len(missing)
-    return retweeted, conversations, missing
 
 
 def select_census_objects(
