@@ -440,7 +440,8 @@
         "non_retweet_share",
         "memory_days",
         "seen_jaccard",
-        "push_min_size"
+        "push_min_size",
+        "push_max_size"
       ],
       "properties": {
         "version": {
@@ -456,6 +457,12 @@
           "type": "number"
         },
         "push_min_size": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "push_max_size": {
           "type": [
             "integer",
             "null"

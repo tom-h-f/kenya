@@ -2401,6 +2401,7 @@ export interface LeadsRule {
   memory_days: number;
   seen_jaccard: number;
   push_min_size: number | null;
+  push_max_size: number | null;
 }
 
 /**

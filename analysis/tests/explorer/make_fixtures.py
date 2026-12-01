@@ -596,7 +596,7 @@ def build_run(w: World, root: Path, run: dict, is_latest: bool, prev_run_id) -> 
 
 
 RULE = {"version": "rule-2026-12-01", "non_retweet_share": 0.5, "memory_days": 14, "seen_jaccard": 0.5,
-        "push_min_size": None}
+        "push_min_size": 15, "push_max_size": 30}
 OLD_RUN = "20261001T031500Z"
 FLAGGED_SHARE = {0: {"co_retweet": 0.85, "co_url": 0.1, "fast_retweet": 0.05},
                  1: {"co_retweet": 0.3, "text_similarity": 0.5, "co_url": 0.2},

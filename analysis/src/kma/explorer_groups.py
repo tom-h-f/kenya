@@ -60,6 +60,7 @@ def rule_constants() -> dict:
         "memory_days": int(leads_rule.MEMORY_DAYS),
         "seen_jaccard": float(leads_rule.SEEN_JACCARD),
         "push_min_size": leads_rule.PUSH_MIN_SIZE,
+        "push_max_size": leads_rule.PUSH_MAX_SIZE,
     }
 
 

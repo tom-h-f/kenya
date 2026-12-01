@@ -8,6 +8,7 @@ import pandas as pd
 from kma import explorer_build as eb
 from kma import explorer_export as ex
 from kma import explorer_groups as eg
+from kma import leads_rule
 
 from test_explorer_export import (
     A, B, D, END, OUTSIDER, RUN_ID, START, _communities, _members, _posts, make_inputs, staged,
@@ -126,7 +127,9 @@ def test_the_group_index_carries_signals_and_this_runs_verdict(tmp_path):
     assert "members" not in groups[1]["verdict"]
     assert groups[0]["verdict"] is None and not groups[0]["flagged"]
     assert not groups[2]["kept"] and not groups[2]["flagged"]
-    assert bundle.files["groups/index.json"]["rule"]["push_min_size"] is None
+    rule = bundle.files["groups/index.json"]["rule"]
+    assert (rule["push_min_size"], rule["push_max_size"]) == (leads_rule.PUSH_MIN_SIZE,
+                                                             leads_rule.PUSH_MAX_SIZE)
 
 
 def test_group_detail_finds_shared_wording_retweets_and_member_posts(tmp_path):
