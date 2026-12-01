@@ -538,7 +538,10 @@ def assemble(inp: Inputs) -> eb.Bundle:
     files.update(cards)
     bundle.extra_authors |= amplified
 
-    files.update(eb.build_community_details(stamp, members, rows, handles, kenya, corpus, index))
+    details, detail_amplified = eb.build_community_details(
+        stamp, members, rows, handles, kenya, corpus, index)
+    files.update(details)
+    bundle.extra_authors |= detail_amplified
     topics_ok = False
     if inp.topic_fit is not None:
         try:

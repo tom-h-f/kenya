@@ -849,7 +849,10 @@ def build_search(stamp: dict, members: pd.DataFrame, handles: dict[str, str],
 def build_community_details(
     stamp: dict, members: pd.DataFrame, rows: dict[int, dict], handles: dict[str, str],
     kenya: pd.DataFrame, corpus: Corpus, graph_index: dict[int, dict],
-) -> dict[str, dict]:
+) -> tuple[dict[str, dict], set[str]]:
+    """Community detail files, and the non-member authors they name as amplified.
+    A group's top amplified accounts are ranked over all its members, so they
+    need not appear in any one member's card."""
     per = corpus.per_author().set_index("id")
     daily = corpus.daily()
     amplified = corpus.amplified()
@@ -861,6 +864,7 @@ def build_community_details(
     amplified = amplified.assign(cid=amplified["id"].map(cid_of))
 
     files: dict[str, dict] = {}
+    extra: set[str] = set()
     for cid, row in rows.items():
         if not row["kept"]:
             continue
@@ -885,6 +889,7 @@ def build_community_details(
             agg = agg.sort_values(["reposts", "orig_id"], ascending=[False, True]).head(AMPLIFIED)
             amp = [{"id": str(r.orig_id), "handle": "" if pd.isna(r.handle) else str(r.handle),
                     "reposts": int(r.reposts), "members": int(r.members)} for r in agg.itertuples()]
+            extra.update(a["id"] for a in amp)
         k = known.loc[known.index.intersection(ids)]
         total_rt = int(k["reposts"].sum()) if len(k) else 0
         files[f"communities/{cid}.json"] = {
@@ -901,7 +906,7 @@ def build_community_details(
             "amplified_coverage": num(k["known"].sum() / total_rt) if total_rt else None,
             "graph_available": True,
         }
-    return files
+    return files, extra
 
 
 def build_hashtags(stamp: dict, corpus: Corpus, trend: pd.DataFrame | None

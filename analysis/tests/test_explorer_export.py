@@ -358,6 +358,13 @@ def test_community_detail_counts_days_and_kinds(tmp_path):
     assert detail["amplified_coverage"] == 1.0
 
 
+def test_a_group_amplified_account_no_card_names_is_still_allowed(tmp_path, monkeypatch):
+    monkeypatch.setattr(eb, "AMPLIFIES", 0)
+    bundle, _ = staged(tmp_path, make_inputs())
+    assert bundle.files["communities/0.json"]["amplified"][0]["id"] == OUTSIDER
+    ex.assert_explorer_safe(tmp_path, bundle, set())
+
+
 def test_the_denylist_removes_an_account_from_every_file(tmp_path):
     victim = A[1]
     bundle, _ = staged(tmp_path, make_inputs(denylist={victim}))
