@@ -113,6 +113,28 @@ def test_hot_objects_selection_and_missing_refs():
     assert "X" in missing and "4" not in missing
 
 
+def test_a_failed_hydration_read_leaves_the_other_arms_running(monkeypatch):
+    rows = [
+        {"platform_post_id": "1", "author_id": "a", "repost_of_id": "X", "repost_count": 500},
+        {"platform_post_id": "3", "author_id": "c", "repost_of_id": "4", "repost_count": 10},
+        {"platform_post_id": "4", "author_id": "d", "repost_count": 10},
+        {"platform_post_id": "5", "author_id": "e", "conversation_id": "5", "reply_count": 99},
+    ]
+    con, view = _con_with_posts(rows)
+
+    def timeout(*_a, **_k):
+        raise duckdb.IOException("IO Error: Timeout was reached error for HTTP GET")
+
+    monkeypatch.setattr(runner, "select_missing", timeout)
+    stats: dict = {}
+    retweeted, conversations, missing = hot_objects(
+        con, view, lookback_days=2, top_retweeted=1, top_conversations=1, hydrate_limit=10,
+        stats=stats,
+    )
+    assert (retweeted, conversations, missing) == (["4"], ["5"], [])
+    assert stats["hydrate_selection_failed"] == 1 and stats["selected_missing"] == 0
+
+
 def test_hydration_still_sees_posts_outside_the_pruned_window():
     """The selection CTEs prune to the lookback window by `dt` so the parquet
     scan stops growing with the corpus. The hydration arm must NOT be pruned:
