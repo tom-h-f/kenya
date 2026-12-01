@@ -46,19 +46,24 @@ NON_RETWEET_TRACES = (
 MEMORY_DAYS = 14
 SEEN_JACCARD = 0.5
 
-# Alerts on groups this size or larger push to a phone; smaller ones land in
-# IRM without a push. Over the 20 runs to 2026-11-11 the memory-applied rule
-# gave 23 alerts: 17 from groups of 4-7 accounts, 6 from 8 or more. None since
-# 2026-12-01: the split partition flags about 20 groups a day and would push
-# about 5, so every alert is info until a read of its flagged groups sets a
-# line (investigations/2026-12-01-giant-communities).
-PUSH_MIN_SIZE: int | None = None
+# Alerts on groups inside this size band push to a phone; the rest land in IRM
+# without a push. Under the split partition a blind read of 15 flagged groups
+# found 4 of 6 at 15-23 accounts coordinated (2 scripted, 2 open campaign),
+# against 1 of 7 below 15 and 0 of 2 above 40. The 15-30 band simulates to
+# about 1.8 pushes a day (investigations/2026-12-01-giant-communities).
+# PUSH_MIN_SIZE None turns pushes off.
+PUSH_MIN_SIZE: int | None = 15
+PUSH_MAX_SIZE: int | None = 30
 LARGE = "large"
 SMALL = "small"
 
 
 def band(size: int) -> str:
-    return LARGE if PUSH_MIN_SIZE is not None and size >= PUSH_MIN_SIZE else SMALL
+    if PUSH_MIN_SIZE is None or size < PUSH_MIN_SIZE:
+        return SMALL
+    if PUSH_MAX_SIZE is not None and size > PUSH_MAX_SIZE:
+        return SMALL
+    return LARGE
 
 
 FLAGGED = "rule_flagged"

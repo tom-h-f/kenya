@@ -105,14 +105,21 @@ def test_a_different_group_with_one_shared_member_still_alerts():
 
 def test_size_decides_the_band(monkeypatch):
     monkeypatch.setattr(leads_rule, "PUSH_MIN_SIZE", 8)
+    monkeypatch.setattr(leads_rule, "PUSH_MAX_SIZE", None)
     j = leads_rule.judge(diff({"group": 3, "size": 7}, {"group": 4, "size": 8}),
                          communities(text_group(3), text_group(4)), None)
     assert j["band"].tolist() == [leads_rule.SMALL, leads_rule.LARGE]
 
 
-def test_with_pushes_off_every_alert_is_small():
-    assert leads_rule.PUSH_MIN_SIZE is None
-    j = leads_rule.judge(diff({"group": 3, "size": 7}, {"group": 4, "size": 80}),
+def test_only_the_push_band_pushes():
+    sizes = {14: leads_rule.SMALL, 15: leads_rule.LARGE, 30: leads_rule.LARGE,
+             31: leads_rule.SMALL, 80: leads_rule.SMALL}
+    assert {s: leads_rule.band(s) for s in sizes} == sizes
+
+
+def test_with_pushes_off_every_alert_is_small(monkeypatch):
+    monkeypatch.setattr(leads_rule, "PUSH_MIN_SIZE", None)
+    j = leads_rule.judge(diff({"group": 3, "size": 7}, {"group": 4, "size": 20}),
                          communities(text_group(3), text_group(4)), None)
     assert j["band"].tolist() == [leads_rule.SMALL, leads_rule.SMALL]
 
