@@ -42,6 +42,8 @@ from kenya_monitor.config import (
     HATE_SEEK_EVERY_N_CYCLES,
     HATE_SEEK_MAX_TERMS,
     HATE_SEEK_RECENT_DAYS,
+    SNOWBALL_LOOKBACK_DAYS,
+    SNOWBALL_REFRESH_HOURS,
     HATE_SEEK_WINDOW_LIMIT,
     HATE_TERMS_PATH,
     METRICS_MAX_POSTS_FLOOR,
@@ -227,7 +229,11 @@ def _adaptive_targets(
     try:
         entries = adaptive.promote(
             storage.con,
-            storage.posts_view(platform="x"),
+            # bursting_hashtags reads 9 days of posts (adaptive.py). Its
+            # hatespeech read stays whole: the Kenya gate scores every tagged
+            # post in that window, including old posts collected again, whose
+            # scores can sit in any older partition.
+            storage.posts_view(platform="x", since_days=9),
             storage.authors_view(platform="x"),
             stories_view=storage.stories_view(platform="x"),
             hatespeech_view=storage.hatespeech_view(platform="x"),
@@ -595,12 +601,24 @@ async def run_snowball_once(**overrides) -> dict[str, int]:
             for k in ("top_retweeted", "top_conversations")
             if k in overrides
         }
+        # Each view covers only the partitions its queries can reach (see
+        # `Storage._view`): binding the whole corpus OOM-killed every pass.
+        # Hydration's "ever collected / ever censused" reads stay whole.
+        from kenya_monitor import hate_signal as hsig
+
+        ttl_days = SNOWBALL_REFRESH_HOURS // 24 + 1
+        toxic_days = hsig.TOXIC_LOOKBACK_DAYS + 1
         overrides["objects"] = select_census_objects(
             storage.con,
-            storage.posts_view(platform="x"),
-            engagements_view=storage.engagements_view(platform="x"),
-            replies_view=storage.posts_view(platform="x", target_type="replies"),
-            hatespeech_view=storage.hatespeech_view(platform="x"),
+            storage.posts_view(platform="x", since_days=SNOWBALL_LOOKBACK_DAYS + 1),
+            engagements_view=storage.engagements_view(platform="x", since_days=ttl_days),
+            replies_view=storage.posts_view(
+                platform="x", target_type="replies", since_days=ttl_days
+            ),
+            hatespeech_view=storage.hatespeech_view(platform="x", since_days=toxic_days),
+            known_view=storage.posts_view(platform="x"),
+            engagements_ever_view=storage.engagements_view(platform="x"),
+            toxic_posts_view=storage.posts_view(platform="x", since_days=toxic_days),
             stats=stats,
             **selection,
         )
@@ -852,7 +870,7 @@ async def run_scheduler(limit: int) -> None:
             try:
                 storage = Storage(R2Config.from_env())
                 bursting, z, _n = adaptive.detect_burst(
-                    storage.con, storage.posts_view(platform="x")
+                    storage.con, storage.posts_view(platform="x", since_days=3)
                 )
             except Exception:
                 log.exception("burst check failed")

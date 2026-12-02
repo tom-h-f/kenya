@@ -570,7 +570,7 @@ class _StubStorage:
         self.written_authors: list[Author] = []
         self.runs: list[dict] = []
 
-    def posts_view(self, platform: str = "*", target_type: str = "*") -> str:
+    def posts_view(self, platform: str = "*", target_type: str = "*", since_days=None) -> str:
         return "deep_tbl" if target_type == TARGET_TYPE else "posts_tbl"
 
     def authors_view(self, platform: str = "*") -> str:

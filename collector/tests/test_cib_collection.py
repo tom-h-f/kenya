@@ -162,6 +162,26 @@ def test_hydration_still_sees_posts_outside_the_pruned_window():
     assert set(retweeted) == {"OLD", "GONE"}
 
 
+def test_a_narrowed_posts_view_still_hydrates_against_the_whole_history():
+    """The scheduler narrows `posts_view` to recent partitions so the bind does
+    not open every file in R2. `known` must then come from `known_view`; read
+    off the narrowed view it would call every older post missing."""
+    old = NOW - timedelta(days=30)
+    rows = [
+        {"platform_post_id": "OLD", "author_id": "a", "created_at": old, "collected_at": old},
+        {"platform_post_id": "r1", "author_id": "b", "repost_of_id": "OLD", "repost_count": 10},
+    ]
+    con, full = _con_with_posts(rows)
+    con.execute(f"CREATE TABLE narrow AS SELECT * FROM {full} WHERE platform_post_id <> 'OLD'")
+
+    _, _, missing = hot_objects(con, "narrow", lookback_days=2, hydrate_limit=10)
+    assert missing == ["OLD"]
+    _, _, missing = hot_objects(
+        con, "narrow", lookback_days=2, hydrate_limit=10, known_view=full
+    )
+    assert missing == []
+
+
 def test_hot_objects_excludes_hubs_and_singletons():
     """Measured 2026-08-01: 420 of 422 censused objects were hubs (>100
     amplifiers) and contributed 0 usable pairs, because the projection discards

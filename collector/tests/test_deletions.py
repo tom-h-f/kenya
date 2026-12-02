@@ -149,7 +149,7 @@ def test_the_candidate_query_carries_the_author_of_every_post():
     con.register("posts_tbl", posts)
 
     class _Storage:
-        def posts_view(self, platform="*", target_type="*"):
+        def posts_view(self, platform="*", target_type="*", since_days=None):
             return "posts_tbl"
 
         def query(self, sql):
@@ -215,7 +215,7 @@ def test_the_random_arm_rechecks_posts_the_engagement_arm_would_never_pick():
     con.register("posts_tbl", posts)
 
     class _Storage:
-        def posts_view(self, platform="*", target_type="*"):
+        def posts_view(self, platform="*", target_type="*", since_days=None):
             return "posts_tbl"
 
         def query(self, sql):

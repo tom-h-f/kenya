@@ -331,7 +331,7 @@ class _StubStorage:
         self.written_posts: list[Post] = []
         self.written_authors: list[Author] = []
 
-    def posts_view(self, platform: str = "*", target_type: str = "*") -> str:
+    def posts_view(self, platform: str = "*", target_type: str = "*", since_days=None) -> str:
         return "posts_tbl"
 
     def write_posts(self, posts, target_type: str, now=None) -> str | None:
