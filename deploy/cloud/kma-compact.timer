@@ -1,0 +1,11 @@
+[Unit]
+Description=Kenya monitor day-partition merge, daily 01:30 UTC
+
+[Timer]
+# Clear of the 03:30 daily. A day partition closes at midnight UTC and the job
+# waits two days, so the hour only has to avoid overlap.
+OnCalendar=*-*-* 01:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

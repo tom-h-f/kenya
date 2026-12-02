@@ -367,3 +367,25 @@ and the difference is edges touching accounts outside kept communities, which th
 
 `profiles` reads only `authors/` objects dated inside the window (1,894 objects): scanning all of them took
 over half an hour and the signed requests expired. All 10,179 members had a snapshot in that range.
+
+## Merged day partitions (`compact/`)
+
+`kma.compact` writes one merged parquet file per closed day partition under `compact/`, for
+posts, engagements, authors, follows, metrics and hatespeech. Every original stays where it is:
+snapshots and windows pin original keys (`kma.bench`). The merged file is named `files=<n>.parquet`
+for the number of run files it was built from, and the pi0 collector reads it only while the day
+still holds exactly `n` run files (`kenya_monitor.storage.Storage._view`). `coord2/` and the
+ledgers are not merged: `coord2` names a ranking by its file name.
+
+Why: a `union_by_name` read opens every file's footer before it runs. On 2026-12-01 posts held
+11,789 run files; binding them took 503 s and 1.17 GB RSS from cloud, and the collector's snowball
+step was OOM-killed in its 1 GiB pi0 container on every cycle since at least 2026-11-17.
+
+```sh
+sudo cp deploy/cloud/kma-compact.service deploy/cloud/kma-compact.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now kma-compact.timer
+cd ~/kenya-monitor-2027/analysis && uv run --frozen --no-dev python -m kma.compact   # dry run: lists what it would write
+```
+
+Daily at 01:30 UTC, clear of the 03:30 daily. It merges only days at least two days old, and
+deletes nothing but its own merged files once the day they stand for has changed.

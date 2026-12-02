@@ -1,0 +1,24 @@
+[Unit]
+Description=Kenya monitor merged day partitions under compact/ (read by the pi0 collector)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+Restart=on-failure
+RestartSec=300
+User=tom
+WorkingDirectory=/home/tom/kenya-monitor-2027/analysis
+EnvironmentFile=/etc/kma/v2-daily.env
+ExecStart=/home/tom/.local/bin/uv run --frozen --no-dev python -m kma.compact --apply
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kma-compact
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=8G
+TimeoutStartSec=3h
