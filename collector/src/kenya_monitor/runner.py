@@ -329,11 +329,19 @@ def hot_objects(
     replies_view: str | None = None,
     refresh_hours: int = SNOWBALL_REFRESH_HOURS,
     *,
+    known_view: str | None = None,
+    engagements_ever_view: str | None = None,
     stats: dict | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Snowball targets from already-collected posts: the most-amplified
     objects, the busiest conversations, and referenced ids we never fetched.
     Returns (retweeted_ids, conversation_ids, missing_ids).
+
+    `posts_view`, `engagements_view` and `replies_view` only need the selection
+    windows, so the caller may narrow them to recent partitions. `known_view`
+    and `engagements_ever_view` answer "ever collected" and "ever censused" for
+    hydration, so they must cover the whole history; they default to the
+    windowed views, which is only right when those are unnarrowed.
 
     `stats`, when given, is filled with the selection counters - in particular
     `candidates_in_band` and `candidates_uncensused`, the supply and the
@@ -366,7 +374,7 @@ def hot_objects(
             )
             WHERE created_at > now() - INTERVAL {int(lookback_days)} DAY
         ), known AS (
-            SELECT DISTINCT platform_post_id FROM {posts_view}
+            SELECT DISTINCT platform_post_id FROM {known_view or posts_view}
         )
     """
     # Exclude objects censused inside the TTL *during selection*, not after.
@@ -502,7 +510,9 @@ def hot_objects(
     # every snowball pass from 2026-10-28 to 2026-12-01 (R2 timeouts), and it
     # took the retweeter and conversation arms down with it. When that read
     # fails, hydration is skipped for the pass and the other arms still run.
-    censused_ever = census.censused_ever_expr(con, engagements_view, "refs.ref")
+    censused_ever = census.censused_ever_expr(
+        con, engagements_ever_view or engagements_view, "refs.ref"
+    )
     try:
         missing = select_missing(con, base, censused_ever, hydrate_limit)
     except duckdb.IOException as exc:
@@ -557,6 +567,9 @@ def select_census_objects(
     replies_view: str | None = None,
     hatespeech_view: str | None = None,
     *,
+    known_view: str | None = None,
+    engagements_ever_view: str | None = None,
+    toxic_posts_view: str | None = None,
     top_retweeted: int = SNOWBALL_TOP_RETWEETED,
     top_conversations: int = SNOWBALL_TOP_CONVERSATIONS,
     stats: dict | None = None,
@@ -579,13 +592,15 @@ def select_census_objects(
         top_conversations=top_conversations,
         engagements_view=engagements_view,
         replies_view=replies_view,
+        known_view=known_view,
+        engagements_ever_view=engagements_ever_view,
         stats=stats,
     )
     if hatespeech_view is None:
         return retweeted, conversations, missing
 
     tox_rt, _tox_conv, _ = hsig.hot_toxic_objects(
-        con, hatespeech_view, posts_view, engagements_view=engagements_view
+        con, hatespeech_view, toxic_posts_view or posts_view, engagements_view=engagements_view
     )
     seen = set(retweeted)
     extra = [o for o in tox_rt if o not in seen]
@@ -1052,7 +1067,7 @@ async def collect_metrics(
     partition sampled exogenously was absent by construction. Rates per arm,
     never pooled.
     """
-    source = storage.posts_view(platform=collector.platform)
+    source = storage.posts_view(platform=collector.platform, since_days=since_days)
     threshold = 1.0 - top_pct
     rows = storage.query(
         f"""

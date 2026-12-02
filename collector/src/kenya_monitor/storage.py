@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 import logging
 
@@ -319,6 +320,20 @@ def _dt_partition(now: datetime | None = None) -> str:
     return now.strftime("%Y-%m-%d")
 
 
+_DT_IN_KEY = re.compile(r"/dt=(\d{4}-\d{2}-\d{2})/")
+_MERGED_FILE = re.compile(r"^(?P<part>.+/dt=\d{4}-\d{2}-\d{2})/files=(?P<n>\d+)\.parquet$")
+
+# Written by `kma.compact` on cloud: one merged file per closed day partition,
+# beside the corpus. Originals stay in place; see `Storage._view`.
+COMPACT_PREFIX = "compact"
+COMPACTED_KINDS = ("posts/", "engagements/", "authors/", "follows/", "metrics/", "hatespeech/")
+
+
+def _file_dt(path: str) -> str:
+    m = _DT_IN_KEY.search(path)
+    return m.group(1) if m else ""
+
+
 class Storage:
     """Writes immutable Parquet run-files to R2 and reads them back via DuckDB."""
 
@@ -370,6 +385,65 @@ class Storage:
 
     def _uri(self, key: str) -> str:
         return f"r2://{self.cfg.bucket}/{key}"
+
+    def _list(self, glob: str) -> list[str]:
+        return sorted(r[0] for r in self.con.sql(f"SELECT file FROM glob('{glob}')").fetchall())
+
+    def _view(self, prefix: str, since_days: int | None = None, *, filename: bool = False) -> str:
+        """A read_parquet expression over `prefix/dt=*/run=*.parquet`.
+
+        `union_by_name` makes DuckDB open the footer of every matched file before
+        a query runs, whatever its WHERE clause says about `dt`. Over the whole
+        corpus that is ~12k R2 round trips: measured 503s and 1.17 GB RSS for
+        posts alone, which OOM-killed the collector in its 1 GiB container on
+        every cycle from at least 2026-11-17 to 2026-12-01.
+
+        Two things cut the file count, and both list R2 first:
+
+        - `since_days` keeps only partitions from the last `since_days` days,
+          plus one day of slack for DuckDB's session timezone. It only narrows
+          which files are opened: queries keep their own window predicates, so
+          it must be at least as wide as the widest of them. If the window
+          holds no file, the newest file stands in, so the view still binds and
+          the query's own predicates return nothing.
+        - For the kinds `kma.compact` merges, a closed day is read from its
+          merged file instead of its run files, but only while the merged file
+          was built from as many run files as the day holds now. A day that
+          changed since is read raw, so a stale merge is never mixed in.
+        """
+        glob = self._uri(f"{prefix}/dt=*/run=*.parquet")
+        opts = "union_by_name=true, hive_partitioning=true" + (", filename=true" if filename else "")
+        compacted = prefix.startswith(COMPACTED_KINDS) and not filename
+        if since_days is None and not compacted:
+            return f"read_parquet('{glob}', {opts})"
+        files = self._list(glob)
+        if since_days is not None:
+            cutoff = (datetime.now(timezone.utc).date() - timedelta(days=since_days + 1)).isoformat()
+            files = [f for f in files if _file_dt(f) >= cutoff] or files[-1:]
+        if compacted:
+            listed, files = files, self._prefer_merged(prefix, files)
+            if since_days is None and files == listed:
+                return f"read_parquet('{glob}', {opts})"
+        if not files:
+            return f"read_parquet('{glob}', {opts})"
+        paths = ", ".join(f"'{f}'" for f in files)
+        return f"read_parquet([{paths}], {opts})"
+
+    def _prefer_merged(self, prefix: str, files: list[str]) -> list[str]:
+        merged: dict[str, tuple[int, str]] = {}
+        for f in self._list(self._uri(f"{COMPACT_PREFIX}/{prefix}/dt=*/files=*.parquet")):
+            m = _MERGED_FILE.search(f)
+            if m:
+                merged[m["part"]] = (int(m["n"]), f)
+        by_part: dict[str, list[str]] = {}
+        for f in files:
+            by_part.setdefault(f.rsplit("/run=", 1)[0], []).append(f)
+        root, compact_root = self._uri(""), self._uri(f"{COMPACT_PREFIX}/")
+        out: list[str] = []
+        for part, run_files in by_part.items():
+            n, merged_file = merged.get(part.replace(root, compact_root, 1), (None, None))
+            out.extend([merged_file] if n == len(run_files) else run_files)
+        return out
 
     def _copy_table(self, table: pa.Table, key: str) -> None:
         self.con.register("_write_buf", table)
@@ -532,8 +606,7 @@ class Storage:
 
     def census_runs_view(self, platform: str = "*") -> str:
         """Per-pass census counters (supply, selection, degree distribution)."""
-        glob = self._uri(f"census_runs/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"census_runs/platform={platform}")
 
     def write_trend_candidates(
         self, rows: Sequence[dict], platform: str = "x", now: datetime | None = None
@@ -572,18 +645,22 @@ class Storage:
         self._copy_table(table, key)
         return key
 
-    def control_posts_view(self, platform: str = "*") -> str:
+    def control_posts_view(self, platform: str = "*", since_days: int | None = None) -> str:
         """Control-arm posts joined to the window they were sampled from.
 
         Trend discovery normalises by SAMPLED WINDOW, so it needs the window a
         post came from, which lives in `control_runs/` rather than on the post.
+
+        `since_days` is safe on both sides for a read bounded by `created_at`: a
+        post is collected after it is created, and a window's record is written
+        after the window closes (`control.py` never samples an unfinished one).
         """
-        posts = self._uri(f"posts/platform={platform}/type=control/dt=*/run=*.parquet")
-        runs = self._uri(f"control_runs/platform={platform}/dt=*/run=*.parquet")
+        posts = self._view(f"posts/platform={platform}/type=control", since_days)
+        runs = self._view(f"control_runs/platform={platform}", since_days)
         return f"""
             SELECT r.window_start, p.text, p.hashtags, p.author_id, p.created_at
-            FROM read_parquet('{posts}', union_by_name=true, hive_partitioning=true) p
-            JOIN read_parquet('{runs}', union_by_name=true, hive_partitioning=true) r
+            FROM {posts} p
+            JOIN {runs} r
               ON p.created_at >= r.window_start AND p.created_at < r.window_end
         """
 
@@ -627,8 +704,7 @@ class Storage:
 
     def control_runs_view(self, platform: str = "*") -> str:
         """The sampled windows: the control arm's denominator."""
-        glob = self._uri(f"control_runs/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"control_runs/platform={platform}")
 
     def write_deep_timeline_run(
         self, rows: Sequence[dict], platform: str = "x", now: datetime | None = None
@@ -671,8 +747,7 @@ class Storage:
 
     def deep_timeline_runs_view(self, platform: str = "*") -> str:
         """Which accounts were deepened, when, and what they held beforehand."""
-        glob = self._uri(f"deep_timelines/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"deep_timelines/platform={platform}")
 
     def coord2_scores_view(self, platform: str = "x") -> str:
         """Persisted v2 detector scores (written by the analysis side).
@@ -681,22 +756,21 @@ class Storage:
         `kma`. `filename=true` carries the source object's key through, because
         each run is a complete ranking of its own and provenance has to say
         which one a target came from."""
-        glob = self._uri(f"coord2/platform={platform}/kind=scores/dt=*/run=*.parquet")
-        return (
-            f"read_parquet('{glob}', union_by_name=true, "
-            "hive_partitioning=true, filename=true)"
-        )
+        return self._view(f"coord2/platform={platform}/kind=scores", filename=True)
 
     def collection_runs_view(self, platform: str = "*") -> str:
         """Rendered-query audit trail for targeted collection passes."""
-        glob = self._uri(f"collection_runs/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"collection_runs/platform={platform}")
 
-    def hatespeech_view(self, platform: str = "*") -> str:
+    def hatespeech_view(self, platform: str = "*", since_days: int | None = None) -> str:
         """Analysis-written hate scores (kma.hatespeech). Read-only here: the
-        collector runs no models, it selects targets from scored parquet."""
-        glob = self._uri(f"hatespeech/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        collector runs no models, it selects targets from scored parquet.
+
+        `dt` is the scoring date (`kma.hatespeech._write_run`), and a post is
+        scored after it is created, so every score of a post created inside a
+        window sits in a partition inside that window. That is what makes
+        `since_days` safe for reads that join scores to windowed posts."""
+        return self._view(f"hatespeech/platform={platform}", since_days)
 
     def relevance_view(self, platform: str = "*", model: str = "*") -> str:
         """Analysis-written Kenya-relevance probabilities (kma.relevance).
@@ -717,26 +791,27 @@ class Storage:
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         return self.con.sql(sql)
 
-    def posts_view(self, platform: str = "*", target_type: str = "*") -> str:
-        """A read_parquet glob expression for use in SQL (latest-state dedup left to caller)."""
-        glob = self._uri(f"posts/platform={platform}/type={target_type}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    def posts_view(
+        self, platform: str = "*", target_type: str = "*", since_days: int | None = None
+    ) -> str:
+        """A read_parquet expression for use in SQL (latest-state dedup left to caller).
+
+        `dt` is the collection date and a post is collected after it is
+        created, so a window on `created_at` or `collected_at` of N days never
+        needs a partition older than N days."""
+        return self._view(f"posts/platform={platform}/type={target_type}", since_days)
 
     def authors_view(self, platform: str = "*") -> str:
-        glob = self._uri(f"authors/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"authors/platform={platform}")
 
-    def engagements_view(self, platform: str = "*") -> str:
-        glob = self._uri(f"engagements/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    def engagements_view(self, platform: str = "*", since_days: int | None = None) -> str:
+        return self._view(f"engagements/platform={platform}", since_days)
 
     def metrics_view(self, platform: str = "*") -> str:
-        glob = self._uri(f"metrics/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"metrics/platform={platform}")
 
     def follows_view(self, platform: str = "*") -> str:
-        glob = self._uri(f"follows/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"follows/platform={platform}")
 
     def coordination_edges_view(
         self, platform: str = "*", channel: str = "*", method: str = "svn_fdr"
@@ -761,5 +836,4 @@ class Storage:
 
     def stories_view(self, platform: str = "*") -> str:
         """Persisted flagged stories (written by the analysis side, Phase 4)."""
-        glob = self._uri(f"stories/platform={platform}/dt=*/run=*.parquet")
-        return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+        return self._view(f"stories/platform={platform}")

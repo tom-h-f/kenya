@@ -884,13 +884,13 @@ async def collect_deep_timelines(
     if targets is None:
         targets = candidate_accounts(
             storage.con,
-            storage.posts_view(platform=collector.platform),
+            storage.posts_view(platform=collector.platform, since_days=lookback_days or None),
             limit=limit,
             depth=depth,
             scores_view=storage.coord2_scores_view(platform=collector.platform),
             authors_view=storage.authors_view(platform=collector.platform),
             deep_posts_view=storage.posts_view(
-                platform=collector.platform, target_type=TARGET_TYPE
+                platform=collector.platform, target_type=TARGET_TYPE, since_days=refresh_days
             ),
             blocked=not_due_ids(entries, refresh_days, max_attempts),
             refresh_days=refresh_days,

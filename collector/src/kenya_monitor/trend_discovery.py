@@ -274,7 +274,7 @@ async def collect_trends(
     now = now or datetime.now(timezone.utc)
     found = candidates(
         storage.con,
-        storage.control_posts_view(platform=collector.platform),
+        storage.control_posts_view(platform=collector.platform, since_days=prior_days),
         now=now,
         recent_days=recent_days,
         prior_days=prior_days,
