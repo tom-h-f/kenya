@@ -65,11 +65,20 @@ def test_globally_trending_tag_is_rejected():
     assert "#bbnaija" not in got
 
 
-def test_unscored_tag_is_allowed_through():
-    con = _tag_con([("newtag", None)] * 25)
+def test_unscored_tag_is_allowed_through_while_the_gate_sees_other_tags():
+    con = _tag_con([("newtag", None)] * 25 + [("maamuzi2027", "kenya")] * 25)
     got = dict(
         bursting_hashtags(
             con, "posts_tbl", min_count=20, ratio=5.0, hatespeech_view="hate_tbl"
         )
     )
     assert "#newtag" in got
+
+
+def test_nothing_is_promoted_when_no_window_post_is_scored():
+    """The hate pass stopped on 2026-11-04 and the gate passed every tag."""
+    con = _tag_con([("jklive", None)] * 25 + [("kengnamping", None)] * 25)
+    got = bursting_hashtags(
+        con, "posts_tbl", min_count=20, ratio=5.0, hatespeech_view="hate_tbl"
+    )
+    assert got == []

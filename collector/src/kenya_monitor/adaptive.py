@@ -101,6 +101,12 @@ def bursting_hashtags(
     no scored posts is allowed through and counted: failing closed would stop
     promotion entirely whenever enrichment falls behind.
 
+    That holds only while SOME window posts are scored. When none are, the gate
+    is blind rather than behind, and every tag passes: the hate pass stopped on
+    2026-11-04 and `#jklive`, `#kengnamping` and Thai brand tags were promoted
+    into `type=search` for five weeks. A window with no scored post at all
+    promotes nothing.
+
     `n24` travels with the tag because the caller's cap needs it. Sorting the
     cap by `last_confirmed` alone made every tag confirmed this pass tie, so
     ties broke on insertion order and an already-known tag beat a hotter new
@@ -156,7 +162,7 @@ def bursting_hashtags(
               AND created_at > now() - INTERVAL 8 DAY
             GROUP BY 1
         ){kenya_cte}
-        SELECT r.tag, r.n24
+        SELECT r.tag, r.n24{", (SELECT count(*) FROM tag_domain) AS gated_tags" if kenya_cte else ""}
         FROM recent r
         LEFT JOIN baseline b USING (tag)
         {kenya_join}
@@ -166,6 +172,12 @@ def bursting_hashtags(
         ORDER BY r.n24 DESC
         """
     ).fetchall()
+    if kenya_cte and rows and rows[0][2] == 0:
+        log.warning(
+            "keyword promotion: no post in the window has a hate-speech score, so the "
+            "Kenya gate cannot run; %d bursting tag(s) not promoted", len(rows),
+        )
+        return []
     return [(f"#{r[0]}", int(r[1])) for r in rows]
 
 
