@@ -334,12 +334,29 @@ def _file_dt(path: str) -> str:
     return m.group(1) if m else ""
 
 
+_shared_db: duckdb.DuckDBPyConnection | None = None
+
+
+def _cursor() -> duckdb.DuckDBPyConnection:
+    """A connection to the process's one DuckDB database.
+
+    The scheduler builds a fresh `Storage` for every step. With a database per
+    `Storage`, the parquet footer and HEAD caches set in `_tune` died with each
+    step, and the collector went on making ~12k HEAD requests an hour
+    (2026-12-11). Cursors share the database, so the caches and the memory
+    limit are process-wide, while registered tables stay per cursor."""
+    global _shared_db
+    if _shared_db is None:
+        _shared_db = duckdb.connect()
+    return _shared_db.cursor()
+
+
 class Storage:
     """Writes immutable Parquet run-files to R2 and reads them back via DuckDB."""
 
     def __init__(self, cfg: R2Config, con: duckdb.DuckDBPyConnection | None = None):
         self.cfg = cfg
-        self.con = con or duckdb.connect()
+        self.con = con or _cursor()
         self._init_r2()
 
     def _init_r2(self) -> None:
