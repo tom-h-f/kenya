@@ -389,3 +389,28 @@ cd ~/kenya-monitor-2027/analysis && uv run --frozen --no-dev python -m kma.compa
 
 Daily at 01:30 UTC, clear of the 03:30 daily. It merges only days at least two days old, and
 deletes nothing but its own merged files once the day they stand for has changed.
+
+## Enrich and compaction
+
+Enrich runs as the compose service `analysis-enrich-1` (`analysis/compose.yaml` plus the host-local
+`analysis/docker-compose.override.yaml`, copied from `deploy/cloud/enrich.override.yaml`). It runs
+embed, classify and hate; incitement runs on mike-pc. `HF_TOKEN` in `~/kenya-monitor-2027/.env`
+reads the private hate model. Each cycle scans the last 3 days for pending posts; every 6 hours it
+scans everything, 5,000 at a time. Measured 2026-12-11: a cycle of 3 x 500 posts takes about
+15 minutes, of which embedding is about 55 s; peak 2 GiB of the 5 GiB limit.
+
+```sh
+cd ~/kenya-monitor-2027/analysis
+GIT_SHA=$(git rev-parse --short HEAD) sudo -n --preserve-env=GIT_SHA docker compose up -d --build enrich
+```
+
+`kma-compact.timer` (01:30 UTC) merges each closed day of `posts/`, `engagements/`, `authors/`,
+`follows/`, `metrics/`, `hatespeech/`, `embeddings/`, `labels/` and `incitement/` into
+`compact/<kind>/.../files=<n>.parquet`. Readers in the collector and `kma.db` use a merged file only
+while `n` equals the day's raw file count, so a late write sends that day back to raw reads until the
+next run. `KMA_DUCKDB_MEMORY_LIMIT=3GB` in the unit: without it the first embeddings merge grew to
+8.1 GB and the host swapped for two hours (2026-12-11).
+
+Memory on this 15 GiB host: minecraft 10 GiB limit, enrich 5 GiB (no swap), compact 8 GiB,
+v2-daily 12 GiB (peaks about 2 GiB). Do not start one-off containers beside them without a
+`--memory-swap` equal to `--memory`.

@@ -17,15 +17,17 @@
 
 ## Deployed
 
-- pi0 collector at `e5f5050`, 2026-12-11 13:46 UTC. Backup of the previous tree: `~/backups/collector-20261211-pre-tws021.tgz`.
-- `cloud` checkout switched to `fix/r2-reads`; enrich container rebuilt. `kma-compact` run by hand for the new kinds.
+- pi0 collector at `b46b440` (2026-12-11 20:56 UTC). The first deploy, `e5f5050` at 13:46, kept a DuckDB per `Storage`, so its footer cache lasted one scheduler step; `b46b440` shares one database per process. Backup of the pre-0.21 tree: `~/backups/collector-20261211-pre-tws021.tgz`.
+- `cloud` on master `08055bc`: enrich rebuilt with the hate pass on (`HF_TOKEN` in `.env`), `mem_limit` 5g with no swap, DuckDB capped at 1.5 GB. `kma-compact` merged the new kinds (it was OOM-killed once, then finished; now capped at 3 GB).
+- Off-topic tags removed from pi0 `dynamic_targets.json` (backup `dynamic_targets.json.bak-20261211`).
+- `fix/r2-reads` merged to master; the `cloud` checkout is back on master.
 
-## Open
+## Measured after
 
-- New X accounts: 1 of 54 works. Password login is closed, so only cookie accounts can be added.
-- Hate pass: needs `HF_TOKEN` on `cloud` for `tom-h-f/kenya-hatespeech-afroxlmr`. Until then keyword promotion stays paused.
-- Merge `fix/r2-reads` to master and move the `cloud` checkout back to master.
+- R2 Class B on the bucket: 80-110k an hour on 12-10 and 12-11 morning; 14-36k an hour from 18:00 on 12-11. In 19:00-21:00, 40k of 67k were raw `posts/` of the two open days (12-10: 353 files, 12-11: 138), which stay raw until the 01:30 merge.
+- Enrich cycle: about 15 minutes for 3 x 500 posts, against about 90 minutes before (each pass spent about 29 of 30 minutes scanning).
+- Hate: 2.57M post rows from 11-04 to 12-09 were never scored. `tf1` scored a fixed 3,500 a day before that, so full coverage was never the design. The recent window now gets about 500 every 15 minutes, plus 5,000 from the full scan every 6 hours.
 
 ## Incident: cloud went offline (2026-12-11 ~14:20 UTC)
 
-While two one-off measurement containers (`-m 3g` each, swap not capped) and a backlog count ran beside the enrich container (3g) and the `kma-compact` run (`MemoryMax=8G`), `cloud` stopped answering on the tailnet. The memory limits summed past its 15 GiB. Recovery needs a reboot from the OVH console. After it is back: check `kma-compact` and the enrich container, and remove image `581bce6c809c` once nothing uses it (disk was at 93%).
+While two one-off measurement containers (`-m 3g` each, swap not capped) and a backlog count ran beside the enrich container (3g) and the `kma-compact` run (`MemoryMax=8G`), `cloud` stopped answering on the tailnet. The memory limits summed past its 15 GiB. The kernel log shows `kma-compact` alone grew to 8.1 GB (anon RSS) on an embeddings day and the box swapped from 14:04 until the OOM kill at 15:52; Tom rebooted it from the OVH console. Both jobs are now capped (see Deployed).
