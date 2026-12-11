@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +22,7 @@ MONOREPO_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(MONOREPO_ROOT / ".env")
 
 BUCKET = os.getenv("R2_BUCKET", "kenya-monitor-2027")
+log = logging.getLogger(__name__)
 
 
 R2_CREDENTIAL_VARS = ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ACCOUNT_ID")
@@ -57,10 +61,100 @@ def connect() -> duckdb.DuckDBPyConnection:
     return con
 
 
+COMPACT_PREFIX = "compact"
+#: Kinds `kma.compact` merges per closed day. Readers of these take a day's
+#: merged file in place of its run files.
+MERGED_KINDS = (
+    "posts/",
+    "engagements/",
+    "authors/",
+    "follows/",
+    "metrics/",
+    "hatespeech/",
+    "embeddings/",
+    "labels/",
+    "incitement/",
+)
+READ_MERGED = os.getenv("KMA_READ_MERGED", "1").lower() not in {"0", "false", "no", "off"}
+LIST_TTL_S = 300
+_PARQUET_OPTS = "union_by_name=true, hive_partitioning=true"
+_MERGED_KEY = re.compile(rf"^{COMPACT_PREFIX}/(?P<part>.+/dt=[^/]+)/files=(?P<n>\d+)\.parquet$")
+_listings: dict[str, tuple[float, list[str]]] = {}
+_r2 = None
+
+
+def _list_keys(prefix: str) -> list[str]:
+    global _r2
+    hit = _listings.get(prefix)
+    if hit and time.monotonic() - hit[0] < LIST_TTL_S:
+        return hit[1]
+    if _r2 is None:
+        import boto3
+
+        _r2 = boto3.client(
+            "s3",
+            endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+            aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+            region_name="auto",
+        )
+    keys: list[str] = []
+    for page in _r2.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix):
+        keys.extend(o["Key"] for o in page.get("Contents", []))
+    _listings[prefix] = (time.monotonic(), keys)
+    return keys
+
+
+def resolve_merged(pattern: str, raw_keys: list[str], merged_keys: list[str]) -> list[str]:
+    """The keys a read of `pattern` needs: each day partition's merged file when
+    it was built from as many run files as the day holds now, else its run
+    files. A day that gained a file after its merge is read raw, never mixed."""
+    match = re.compile("^" + re.escape(pattern).replace(r"\*", "[^/]*") + "$").match
+    by_part: dict[str, list[str]] = {}
+    for key in raw_keys:
+        if match(key):
+            by_part.setdefault(key.rsplit("/run=", 1)[0], []).append(key)
+    merged: dict[str, tuple[int, str]] = {}
+    for key in merged_keys:
+        m = _MERGED_KEY.match(key)
+        if m:
+            merged[m["part"]] = (int(m["n"]), key)
+    out: list[str] = []
+    for part, files in sorted(by_part.items()):
+        n, key = merged.get(part, (0, ""))
+        out.extend([key] if n == len(files) else sorted(files))
+    return out
+
+
+def _source(pattern: str) -> str:
+    """A read_parquet(...) expression over the R2 keys matching `pattern`.
+
+    A `union_by_name` read opens the footer of every matched file whatever the
+    query filters on, so its R2 GET count follows the file count. For the
+    `MERGED_KINDS` this lists R2 (two listings, cached `LIST_TTL_S`) and reads
+    each closed day from its merged file: posts fell from ~12k files to ~1.5k.
+    Any listing failure falls back to the plain glob, which reads the same rows.
+    """
+    glob = f"read_parquet('r2://{BUCKET}/{pattern}', {_PARQUET_OPTS})"
+    if not READ_MERGED or not pattern.startswith(MERGED_KINDS):
+        return glob
+    literal = pattern.split("*", 1)[0]
+    try:
+        keys = resolve_merged(
+            pattern, _list_keys(literal), _list_keys(f"{COMPACT_PREFIX}/{literal}")
+        )
+    except Exception:
+        log.warning("listing %s failed; reading the plain glob", literal, exc_info=True)
+        return glob
+    if not keys:
+        return glob
+    paths = ", ".join(f"'r2://{BUCKET}/{k}'" for k in keys)
+    return f"read_parquet([{paths}], {_PARQUET_OPTS})"
+
+
 def posts_source(platform: str = "*", type: str = "*") -> str:
     """A read_parquet(...) expression usable directly in SQL FROM clauses."""
-    glob = f"r2://{BUCKET}/posts/platform={platform}/type={type}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"posts/platform={platform}/type={type}/dt=*/run=*.parquet")
 
 
 # Collection provenance. Baseline partitions sample the discourse; targeted ones
@@ -439,13 +533,11 @@ def pending_posts(
 
 
 def metrics_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/metrics/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"metrics/platform={platform}/dt=*/run=*.parquet")
 
 
 def authors_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/authors/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"authors/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_authors(con: duckdb.DuckDBPyConnection, platform: str = "*"):
@@ -466,8 +558,7 @@ def latest_authors(con: duckdb.DuckDBPyConnection, platform: str = "*"):
 
 
 def embeddings_source(platform: str = "*", model: str = "*") -> str:
-    glob = f"r2://{BUCKET}/embeddings/platform={platform}/model={model}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"embeddings/platform={platform}/model={model}/dt=*/run=*.parquet")
 
 
 def latest_embeddings(con: duckdb.DuckDBPyConnection, platform: str = "*", model: str = "*"):
@@ -511,8 +602,7 @@ def latest_topics(con: duckdb.DuckDBPyConnection, platform: str = "*", model: st
 
 
 def labels_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/labels/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"labels/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_labels(con: duckdb.DuckDBPyConnection, platform: str = "*"):
@@ -528,8 +618,7 @@ def latest_labels(con: duckdb.DuckDBPyConnection, platform: str = "*"):
 
 
 def incitement_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/incitement/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"incitement/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_incitement(con: duckdb.DuckDBPyConnection, platform: str = "*"):
@@ -547,8 +636,7 @@ def latest_incitement(con: duckdb.DuckDBPyConnection, platform: str = "*"):
 
 
 def hatespeech_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/hatespeech/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"hatespeech/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_hatespeech(con: duckdb.DuckDBPyConnection, platform: str = "*"):
@@ -566,8 +654,7 @@ def latest_hatespeech(con: duckdb.DuckDBPyConnection, platform: str = "*"):
 
 
 def engagements_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/engagements/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"engagements/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_engagements(con: duckdb.DuckDBPyConnection, platform: str = "*"):
@@ -590,8 +677,7 @@ def latest_engagements(con: duckdb.DuckDBPyConnection, platform: str = "*"):
 
 
 def follows_source(platform: str = "*") -> str:
-    glob = f"r2://{BUCKET}/follows/platform={platform}/dt=*/run=*.parquet"
-    return f"read_parquet('{glob}', union_by_name=true, hive_partitioning=true)"
+    return _source(f"follows/platform={platform}/dt=*/run=*.parquet")
 
 
 def latest_follows(con: duckdb.DuckDBPyConnection, platform: str = "*"):

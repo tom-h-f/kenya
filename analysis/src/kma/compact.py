@@ -36,19 +36,11 @@ from datetime import date, datetime, timedelta, timezone
 import duckdb
 
 from kma.bench import _r2_client
-from kma.db import BUCKET, connect
+from kma.db import BUCKET, COMPACT_PREFIX, MERGED_KINDS, connect
 
 log = logging.getLogger(__name__)
 
-COMPACT_PREFIX = "compact"
-KINDS = (
-    "posts/platform=x/",
-    "engagements/platform=x/",
-    "authors/platform=x/",
-    "follows/platform=x/",
-    "metrics/platform=x/",
-    "hatespeech/platform=x/",
-)
+KINDS = tuple(f"{kind}platform=x/" for kind in MERGED_KINDS)
 MIN_AGE_DAYS = 2
 
 _RUN_KEY = re.compile(r"^(?P<part>.+/dt=(?P<dt>\d{4}-\d{2}-\d{2}))/run=[^/]+\.parquet$")
