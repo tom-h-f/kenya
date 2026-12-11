@@ -90,6 +90,7 @@ from kenya_monitor.config import (
     CONTROL_WINDOW_MINUTES,
     SEARCH_PRODUCT,
 )
+from kenya_monitor.fetch import drain
 from kenya_monitor.storage import Storage
 
 log = logging.getLogger("kenya_monitor")
@@ -263,9 +264,8 @@ async def collect_control(
     posts: list[Post] = []
     for start in chosen:
         end = start + timedelta(minutes=minutes)
-        got = [
-            p
-            async for p in collector.search(
+        got, ok = await drain(
+            collector.search(
                 frame.keyword,
                 limit=cap,
                 since=_stamp(start),
@@ -273,8 +273,13 @@ async def collect_control(
                 product=SEARCH_PRODUCT,
                 include_retweets=include_retweets,
                 anchors=list(frame.anchors),
-            )
-        ]
+            ),
+            f"control {_stamp(start)}",
+        )
+        if not ok:
+            # A census window is only an observation when it was read whole.
+            # Left unrecorded, it stays in the population to be drawn again.
+            continue
         truncated = len(got) >= cap
         posts.extend(got)
         counts["windows"] += 1

@@ -270,6 +270,7 @@ async def collect_trends(
     this arm is what it points at.
     """
     from kenya_monitor.config import SEARCH_PRODUCT
+    from kenya_monitor.fetch import drain
 
     now = now or datetime.now(timezone.utc)
     found = candidates(
@@ -290,12 +291,10 @@ async def collect_trends(
     collected: dict[str, int] = {}
     posts = []
     for cand in chosen:
-        got = [
-            p
-            async for p in collector.search(
-                f"#{cand.tag}", limit=per_tag, product=SEARCH_PRODUCT
-            )
-        ]
+        got, _ = await drain(
+            collector.search(f"#{cand.tag}", limit=per_tag, product=SEARCH_PRODUCT),
+            f"trend #{cand.tag}",
+        )
         collected[cand.tag] = len(got)
         posts.extend(got)
         log.info(

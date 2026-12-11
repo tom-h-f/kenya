@@ -564,19 +564,19 @@ def test_snowball_flushes_in_batches_not_once_at_the_end(tmp_path):
     assert counts["retweeters"] == 30
 
 
-def test_completed_batches_survive_a_mid_pass_failure(tmp_path):
-    """The durability property: work already flushed stays written, and only the
-    unflushed objects are retried."""
+def test_a_failed_object_is_left_unmarked_and_the_pass_goes_on(tmp_path):
+    """twscrape >= 0.21 raises on a failed request. One failure must neither end
+    the pass nor be marked done: a marked object is skipped by the TTL, so a
+    failure recorded as done loses that object's engagements until it expires."""
     storage = _FakeStorage()
     collector = _FakeCollector(fail_on="o5")
     oids = [f"o{i}" for i in range(10)]
-    with pytest.raises(RuntimeError):
-        _run_snowball(tmp_path, collector, storage, oids, flush_every=4)
+    counts = _run_snowball(tmp_path, collector, storage, oids, flush_every=4)
 
-    assert storage.engagement_writes == [12]          # first batch persisted
+    assert storage.engagement_writes == [12, 9, 6]
+    assert counts["retweeters"] == 27
     state = json.loads((tmp_path / "snowball.json").read_text())
-    assert set(state) == {"o0", "o1", "o2", "o3"}     # only flushed objects marked
-    assert "o4" not in state, "unflushed work must not be marked done"
+    assert set(state) == {f"o{i}" for i in range(10)} - {"o5"}
 
 
 def test_objects_are_marked_only_after_their_write(tmp_path):

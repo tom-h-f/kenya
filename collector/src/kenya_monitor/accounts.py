@@ -30,6 +30,13 @@ def configure_pool(pool: AccountsPool) -> None:
     install_per_account_pacing(pool)
 
 
+SUSPENDED_ERRORS = ("(64) Your account is suspended", "(326) Authorization: Denied by access control")
+
+
+def is_suspended(error_msg: str | None) -> bool:
+    return bool(error_msg) and any(e in error_msg for e in SUSPENDED_ERRORS)
+
+
 async def active_count(pool: AccountsPool) -> int:
     stats = await pool.stats()
     return int(stats.get("active") or 0)
@@ -41,10 +48,18 @@ async def sync_accounts(
     *,
     relogin_failed: bool = False,
 ) -> SyncResult:
-    """Add new accounts, refresh proxy/cookie changes, log in inactive ones."""
+    """Add new accounts and refresh proxy/cookie changes.
+
+    Logins are rationed. Every collection pass calls this, and a password login
+    that fails leaves no `error_msg`, so logging in every inactive account here
+    retried three dead logins about 150 times a day (2026-12-02..11), each one
+    a Cloudflare 403 against our IP. A pass logs in only accounts it just
+    added; `relogin_failed` (the 6-hourly maintenance) retries the rest.
+    Accounts X has suspended are never retried: a login cannot lift that."""
     configure_pool(api.pool)
     known = {a["username"] for a in await api.pool.accounts_info()}
     added = 0
+    new: list[str] = []
     updated = 0
 
     for acc in accounts:
@@ -58,6 +73,7 @@ async def sync_accounts(
                 proxy=acc.proxy or None,
             )
             added += 1
+            new.append(acc.username)
             continue
 
         db_acc = await api.pool.get_account(acc.username)
@@ -80,18 +96,19 @@ async def sync_accounts(
             await api.pool.save(db_acc)
             updated += 1
 
-    await api.pool.login_all()
-
     relogin_attempted = 0
     if relogin_failed:
+        await api.pool.login_all()
         failed = [
             a["username"]
             for a in await api.pool.accounts_info()
-            if not a["active"] and a.get("error_msg")
+            if not a["active"] and a.get("error_msg") and not is_suspended(a["error_msg"])
         ]
         relogin_attempted = len(failed)
         if failed:
-            await api.pool.relogin_failed()
+            await api.pool.relogin(failed)
+    elif new:
+        await api.pool.login_all(new)
 
     health = await pool_health(api.pool)
     if added or updated or relogin_attempted:

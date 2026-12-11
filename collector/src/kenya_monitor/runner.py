@@ -23,6 +23,7 @@ from kenya_monitor.collectors.base import (
     Post,
 )
 from kenya_monitor.collectors.x import Window, XCollector, build_api, sync_accounts
+from kenya_monitor.fetch import drain
 from kenya_monitor.config import (
     CENSUS_OVER_BAND_WARN,
     CENSUS_TIMELINE_ACCOUNTS,
@@ -86,21 +87,20 @@ async def _search_keyword(
     scoping the query the way the hate-seek path already does."""
     kw_posts: list[Post] = []
     for since, until in search_windows:
-        kw_posts.extend(
-            [
-                p
-                async for p in collector.search(
-                    kw,
-                    limit=window_limit,
-                    since=since,
-                    until=until,
-                    min_faves=min_faves,
-                    product=SEARCH_PRODUCT,
-                    include_retweets=SEARCH_INCLUDE_RETWEETS,
-                    anchors=anchors,
-                )
-            ]
+        got, _ = await drain(
+            collector.search(
+                kw,
+                limit=window_limit,
+                since=since,
+                until=until,
+                min_faves=min_faves,
+                product=SEARCH_PRODUCT,
+                include_retweets=SEARCH_INCLUDE_RETWEETS,
+                anchors=anchors,
+            ),
+            f"search {kw!r} {since}..{until}",
         )
+        kw_posts.extend(got)
     log.info(
         "search %r (%d windows, %sanchored) -> %d posts",
         kw, len(search_windows), "" if anchors else "un", len(kw_posts),
@@ -171,12 +171,10 @@ async def collect_x(
     if accounts and targets.accounts:
         timeline_posts: list[Post] = []
         for handle in targets.accounts:
-            got = [
-                p
-                async for p in collector.timeline(
-                    handle, limit=timeline_limit, include_replies=include_replies
-                )
-            ]
+            got, _ = await drain(
+                collector.timeline(handle, limit=timeline_limit, include_replies=include_replies),
+                f"timeline @{handle}",
+            )
             log.info("timeline @%s -> %d posts", handle, len(got))
             timeline_posts.extend(got)
         key = storage.write_posts(timeline_posts, target_type=timeline_type)
@@ -225,9 +223,8 @@ async def collect_hate_seek(
                     q, anchors, since=since, until=until,
                     min_faves=min_faves, include_retweets=SEARCH_INCLUDE_RETWEETS,
                 )
-                window_posts = [
-                    p
-                    async for p in collector.search(
+                window_posts, ok = await drain(
+                    collector.search(
                         q.query,
                         limit=window_limit,
                         since=since,
@@ -236,11 +233,16 @@ async def collect_hate_seek(
                         product=SEARCH_PRODUCT,
                         include_retweets=SEARCH_INCLUDE_RETWEETS,
                         anchors=hs.anchors_for(q, anchors),
-                    )
-                ]
+                    ),
+                    f"hate-seek {q.term!r} {since}..{until}",
+                )
                 for p in window_posts:
                     p.source_query = f"hate:{q.term}"
                 got.extend(window_posts)
+                # The manifest is a record of completed queries; a failed one
+                # with its partial count would read as a measured yield.
+                if not ok:
+                    continue
                 manifest.append(
                     {
                         "target_type": q.target_type,
@@ -292,20 +294,19 @@ async def collect_backfill(
     for kw in targets.keywords:
         kw_posts: list[Post] = []
         for since, until in windows:
-            kw_posts.extend(
-                [
-                    p
-                    async for p in collector.search(
-                        kw,
-                        limit=window_limit,
-                        since=since,
-                        until=until,
-                        min_faves=min_faves,
-                        product=SEARCH_PRODUCT,
-                        include_retweets=SEARCH_INCLUDE_RETWEETS,
-                    )
-                ]
+            got, _ = await drain(
+                collector.search(
+                    kw,
+                    limit=window_limit,
+                    since=since,
+                    until=until,
+                    min_faves=min_faves,
+                    product=SEARCH_PRODUCT,
+                    include_retweets=SEARCH_INCLUDE_RETWEETS,
+                ),
+                f"backfill {kw!r} {since}..{until}",
             )
+            kw_posts.extend(got)
         if kw_posts:
             storage.write_posts(kw_posts, target_type="search")
         authors = collector.collected_authors()
@@ -861,11 +862,14 @@ async def collect_snowball(
 
     degrees: list[int] = []
     for i, oid in enumerate(due_rt, 1):
-        got = [e async for e in collector.retweeters(oid, limit=retweeters_limit)]
+        got, ok = await drain(
+            collector.retweeters(oid, limit=retweeters_limit), f"retweeters of {oid}"
+        )
         log.info("retweeters of %s -> %d", oid, len(got))
-        degrees.append(len(got))
         batch.extend(got)
-        pending.append(oid)
+        if ok:
+            degrees.append(len(got))
+            pending.append(oid)
         if i % max(1, flush_every) == 0:
             _flush_engagements()
     _flush_engagements()
@@ -889,10 +893,11 @@ async def collect_snowball(
         reply_batch, reply_pending = [], []
 
     for i, cid in enumerate(due_conv, 1):
-        got = [p async for p in collector.replies(cid, limit=replies_limit)]
+        got, ok = await drain(collector.replies(cid, limit=replies_limit), f"replies under {cid}")
         log.info("replies under %s -> %d", cid, len(got))
         reply_batch.extend(got)
-        reply_pending.append(cid)
+        if ok:
+            reply_pending.append(cid)
         if i % max(1, flush_every) == 0:
             _flush_replies()
     _flush_replies()
@@ -909,7 +914,10 @@ async def collect_snowball(
     counts["hydrate_skipped_ttl"] = len(missing) - len(due_missing)
     missing = due_missing
 
-    hydrated = [p async for p in collector.hydrate(missing)]
+    hydrated: list[Post] = []
+    for ref in missing:
+        got, _ = await drain(collector.hydrate([ref]), f"hydrate {ref}")
+        hydrated.extend(got)
     key = storage.write_posts(hydrated, target_type=f"{type_prefix}hydrated")
     counts["hydrated"] = len(hydrated)
     if key:
@@ -921,7 +929,8 @@ async def collect_snowball(
     # returning None - stays a candidate permanently. Selection is deterministic
     # (`censused DESC, eng DESC`), so those ids occupy the same slots on every
     # single pass and starve the budget. `hydrate:` keys keep them out of the
-    # retweeter namespace.
+    # retweeter namespace. A failed request is marked too, for the same reason:
+    # an id X refuses to parse fails identically on every pass.
     got_ids = {p.platform_post_id for p in hydrated}
     for ref in missing:
         state[f"hydrate:{ref}"] = now_iso
@@ -1031,7 +1040,7 @@ async def collect_follows(
     population) -> follows/ prefix."""
     edges: list[FollowEdge] = []
     for handle in handles:
-        got = [e async for e in collector.follows(handle, limit=limit)]
+        got, _ = await drain(collector.follows(handle, limit=limit), f"follows @{handle}")
         log.info("follows @%s -> %d edges", handle, len(got))
         edges.extend(got)
     key = storage.write_follows(edges)
