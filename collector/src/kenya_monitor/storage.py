@@ -377,6 +377,12 @@ class Storage:
             f"SET threads={int(COLLECTOR_THREADS)}",
             f"SET temp_directory='{COLLECTOR_TEMP_DIR}'",
             "SET preserve_insertion_order=false",
+            # Every key here is written once and never overwritten (run files
+            # are timestamped, merged files are named by their source count),
+            # so footers and HEAD results can be kept for the process lifetime.
+            # Each cycle re-reads the open days' ~300 run files several times.
+            "SET parquet_metadata_cache=true",
+            "SET enable_http_metadata_cache=true",
         ):
             try:
                 self.con.execute(stmt)
