@@ -1,10 +1,13 @@
 # Host-local analysis/docker-compose.override.yaml on cloud (/home/tom/kenya-monitor-2027).
-# Enrich moved here from tf1 on 2026-11-02. The hate pass is off: its model repo is private and
-# there is no HF_TOKEN on this host. Put one in ../.env, set HF_HUB_OFFLINE to "0" and drop --no-hate.
+# Enrich moved here from tf1 on 2026-11-02. The hate pass was off until 2026-12-11 (no HF_TOKEN
+# here for the private model); HF_TOKEN is now in ../.env. Incitement stays on mike-pc, so new
+# rows get coded_suspect=False until `python -m kma.hatespeech --refresh-measure` runs.
+# memswap_limit = mem_limit: no swap, so an overrun kills the container, not the host.
 services:
   enrich:
-    command: ["--loop", "--no-incitement", "--no-hate"]
-    mem_limit: 3g
+    command: ["--loop", "--no-incitement"]
+    mem_limit: 5g
+    memswap_limit: 5g
     cpus: 2
     environment:
       HF_HUB_OFFLINE: "0"

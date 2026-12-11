@@ -47,6 +47,11 @@ def _r2_credentials() -> list[str]:
 # the read open down to 1 MB/s.
 HTTP_TIMEOUT_SECONDS = 300
 HTTP_RETRIES = 5
+# DuckDB sizes its budget from the host's RAM, not the cgroup it runs in. On
+# 2026-12-11 `kma.compact` (systemd MemoryMax=8G) grew to 8.1 GB on cloud's
+# 15 GiB and the host swapped for two hours until the kernel killed it. Jobs
+# that share a host set this so DuckDB spills to disk instead.
+MEMORY_LIMIT = os.getenv("KMA_DUCKDB_MEMORY_LIMIT")
 
 
 def connect() -> duckdb.DuckDBPyConnection:
@@ -55,6 +60,8 @@ def connect() -> duckdb.DuckDBPyConnection:
     con.execute("INSTALL httpfs; LOAD httpfs;")
     con.execute(f"SET http_timeout={HTTP_TIMEOUT_SECONDS}")
     con.execute(f"SET http_retries={HTTP_RETRIES}")
+    if MEMORY_LIMIT:
+        con.execute(f"SET memory_limit='{MEMORY_LIMIT}'")
     con.execute(
         "CREATE OR REPLACE SECRET r2 (TYPE r2, KEY_ID ?, SECRET ?, ACCOUNT_ID ?)",
         _r2_credentials(),

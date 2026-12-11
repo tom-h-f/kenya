@@ -116,6 +116,9 @@ def run(apply: bool, kinds=KINDS, limit: int | None = None, today: date | None =
     today = today or datetime.now(timezone.utc).date()
     client = _r2_client()
     con = connect()
+    # Row order inside a merged file means nothing; without this DuckDB keeps it
+    # and buffers a whole partition to do so.
+    con.execute("SET preserve_insertion_order=false")
     counts = {"partitions": 0, "merged": 0, "stale_deleted": 0, "source_files": 0}
     for kind in kinds:
         raw = partitions(_list(client, kind))

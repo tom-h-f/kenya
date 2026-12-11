@@ -17,6 +17,8 @@ services:
       # Every model this image loads is cached; a NEW model needs a token and
       # this flag removed.
       HF_HUB_OFFLINE: "1"
+      # DuckDB otherwise budgets from the host's RAM, not mem_limit below.
+      KMA_DUCKDB_MEMORY_LIMIT: "1500MB"
     command: ["--loop"]
     # --loop isolates each pass in its own subprocess, so only one model set is
     # resident at a time. The largest is the afro-xlmr-large hate model (~2GB

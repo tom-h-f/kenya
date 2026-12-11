@@ -12,6 +12,9 @@ RestartSec=300
 User=tom
 WorkingDirectory=/home/tom/kenya-monitor-2027/analysis
 EnvironmentFile=/etc/kma/v2-daily.env
+# Under MemoryMax with room for Python: an embeddings day reached 8.1 GB
+# without it and took the host down (2026-12-11).
+Environment=KMA_DUCKDB_MEMORY_LIMIT=3GB
 ExecStart=/home/tom/.local/bin/uv run --frozen --no-dev python -m kma.compact --apply
 StandardOutput=journal
 StandardError=journal
