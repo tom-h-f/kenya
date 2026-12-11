@@ -70,7 +70,7 @@ def test_pending_posts_raises_on_a_failed_read(monkeypatch):
     con = duckdb.connect()
     con.execute("CREATE TABLE _posts (platform VARCHAR, platform_post_id VARCHAR, "
                 "text VARCHAR, collected_at TIMESTAMP)")
-    monkeypatch.setattr(db, "posts_source", lambda platform="*", type="*": "_posts")
+    monkeypatch.setattr(db, "posts_source", lambda platform="*", type="*", **k: "_posts")
     broken = "read_parquet('/nonexistent/dir/*.parquet')"
     monkeypatch.setattr(db, "_prefix_absent", lambda exc: False)
     with pytest.raises(duckdb.Error):

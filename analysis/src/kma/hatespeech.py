@@ -120,9 +120,10 @@ def _predict(texts: list[str], batch_size: int = 64) -> pd.DataFrame:
 
 
 def _pending(
-    con: duckdb.DuckDBPyConnection, platform: str, limit: int | None
+    con: duckdb.DuckDBPyConnection, platform: str, limit: int | None,
+    since_days: int | None = None,
 ) -> pd.DataFrame:
-    return pending_posts(con, hatespeech_source(platform), platform, limit)
+    return pending_posts(con, hatespeech_source(platform), platform, limit, since_days=since_days)
 
 
 MEASURE_COLUMNS = (
@@ -241,6 +242,7 @@ def score_new(
     platform: str = "x",
     limit: int | None = None,
     batch_size: int = 64,
+    since_days: int | None = None,
 ) -> int:
     """Classify unscored posts; persist one Parquet run to R2 `hatespeech/`.
 
@@ -248,7 +250,7 @@ def score_new(
     alongside the model scores so automated consumers - the collector's target
     selection above all - can read them in pure SQL, without re-running the
     lexicon scan or re-joining the NLI. Returns the number scored."""
-    df = _pending(con, platform, limit)
+    df = _pending(con, platform, limit, since_days)
     if df.empty:
         return 0
     nli = _nli_for(con, platform)

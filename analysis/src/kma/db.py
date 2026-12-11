@@ -13,6 +13,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -105,14 +106,17 @@ def _list_keys(prefix: str) -> list[str]:
     return keys
 
 
-def resolve_merged(pattern: str, raw_keys: list[str], merged_keys: list[str]) -> list[str]:
+def resolve_merged(
+    pattern: str, raw_keys: list[str], merged_keys: list[str], min_dt: str | None = None
+) -> list[str]:
     """The keys a read of `pattern` needs: each day partition's merged file when
     it was built from as many run files as the day holds now, else its run
-    files. A day that gained a file after its merge is read raw, never mixed."""
+    files. A day that gained a file after its merge is read raw, never mixed.
+    `min_dt` drops day partitions dated before it."""
     match = re.compile("^" + re.escape(pattern).replace(r"\*", "[^/]*") + "$").match
     by_part: dict[str, list[str]] = {}
     for key in raw_keys:
-        if match(key):
+        if match(key) and (min_dt is None or _key_dt(key) >= min_dt):
             by_part.setdefault(key.rsplit("/run=", 1)[0], []).append(key)
     merged: dict[str, tuple[int, str]] = {}
     for key in merged_keys:
@@ -126,7 +130,12 @@ def resolve_merged(pattern: str, raw_keys: list[str], merged_keys: list[str]) ->
     return out
 
 
-def _source(pattern: str) -> str:
+def _key_dt(key: str) -> str:
+    m = re.search(r"/dt=([^/]+)/", key)
+    return m[1] if m else ""
+
+
+def _source(pattern: str, since_days: int | None = None) -> str:
     """A read_parquet(...) expression over the R2 keys matching `pattern`.
 
     A `union_by_name` read opens the footer of every matched file whatever the
@@ -134,14 +143,21 @@ def _source(pattern: str) -> str:
     `MERGED_KINDS` this lists R2 (two listings, cached `LIST_TTL_S`) and reads
     each closed day from its merged file: posts fell from ~12k files to ~1.5k.
     Any listing failure falls back to the plain glob, which reads the same rows.
+
+    `since_days` keeps only day partitions from the last `since_days` days, plus
+    one of slack for the session timezone. It narrows which files are opened;
+    the query still needs its own predicate for an exact window.
     """
     glob = f"read_parquet('r2://{BUCKET}/{pattern}', {_PARQUET_OPTS})"
     if not READ_MERGED or not pattern.startswith(MERGED_KINDS):
         return glob
     literal = pattern.split("*", 1)[0]
     try:
+        min_dt = None
+        if since_days is not None:
+            min_dt = (datetime.now(timezone.utc).date() - timedelta(days=since_days + 1)).isoformat()
         keys = resolve_merged(
-            pattern, _list_keys(literal), _list_keys(f"{COMPACT_PREFIX}/{literal}")
+            pattern, _list_keys(literal), _list_keys(f"{COMPACT_PREFIX}/{literal}"), min_dt
         )
     except Exception:
         log.warning("listing %s failed; reading the plain glob", literal, exc_info=True)
@@ -152,9 +168,9 @@ def _source(pattern: str) -> str:
     return f"read_parquet([{paths}], {_PARQUET_OPTS})"
 
 
-def posts_source(platform: str = "*", type: str = "*") -> str:
+def posts_source(platform: str = "*", type: str = "*", since_days: int | None = None) -> str:
     """A read_parquet(...) expression usable directly in SQL FROM clauses."""
-    return _source(f"posts/platform={platform}/type={type}/dt=*/run=*.parquet")
+    return _source(f"posts/platform={platform}/type={type}/dt=*/run=*.parquet", since_days)
 
 
 # Collection provenance. Baseline partitions sample the discourse; targeted ones
@@ -479,6 +495,7 @@ def pending_posts(
     limit: int | None = None,
     columns: str = "platform_post_id, text",
     priority_sql: str | None = None,
+    since_days: int | None = None,
 ):
     """Posts with text that `scored_source` has not covered yet, NEWEST FIRST.
 
@@ -497,10 +514,11 @@ def pending_posts(
     so it survives the LIMIT - sorting after a cap would only reorder work
     already chosen.
 
-    Deliberately NOT windowed by `dt`. A window would bound the scan, but it
-    would also permanently strand everything older - and the backlog is real
-    (438,103 posts unscored by the incitement pass as of 2026-08-13). Draining
-    history is what `backfill` is for; this path must be able to reach it.
+    Not windowed by default. A window bounds the scan, but on its own it would
+    permanently strand everything older - and the backlog is real (438,103
+    posts unscored by the incitement pass as of 2026-08-13). `since_days` reads
+    only recent partitions; the enrich loop pairs it with periodic full passes
+    (`kma.enrich`), so history is still reached.
     """
     anti = ""
     if scored_source is not None:
@@ -519,7 +537,7 @@ def pending_posts(
     return con.sql(
         f"""
         SELECT {columns} FROM (
-            SELECT * FROM {posts_source(platform)}
+            SELECT * FROM {posts_source(platform, since_days=since_days)}
             QUALIFY row_number() OVER (
                 PARTITION BY platform, platform_post_id ORDER BY collected_at DESC
             ) = 1

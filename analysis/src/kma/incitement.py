@@ -167,6 +167,7 @@ def _pending(
     platform: str,
     limit: int | None,
     prioritise: bool = True,
+    since_days: int | None = None,
 ) -> pd.DataFrame:
     """Unscored posts, lexicon hits first (the NLI pass is hours for the full
     corpus; priority order lets a bounded run cover the triage-relevant tail).
@@ -186,6 +187,7 @@ def _pending(
         platform,
         limit,
         priority_sql=_lexicon_hit_sql() if prioritise else None,
+        since_days=since_days,
     )
     if df.empty:
         return df.assign(lexicon_hits=None, lexicon_categories=None)
@@ -241,13 +243,14 @@ def score_new(
     limit: int | None = None,
     batch_size: int = 16,
     prioritise: bool = True,
+    since_days: int | None = None,
 ) -> int:
     """Zero-shot incitement scores for unscored posts (lexicon hits first);
     persist one Parquet run to R2 `incitement/`. Returns the number scored.
 
     `prioritise=False` skips the lexicon-first ordering - see `_pending`. Only
     correct when the caller intends to score everything anyway."""
-    df = _pending(con, platform, limit, prioritise=prioritise)
+    df = _pending(con, platform, limit, prioritise=prioritise, since_days=since_days)
     if df.empty:
         return 0
     by_label = nli_scores(

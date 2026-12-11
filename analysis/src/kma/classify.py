@@ -89,8 +89,11 @@ def _run(pipe, texts: list[str], batch_size: int, **call_kwargs) -> list:
     return out
 
 
-def _pending(con: duckdb.DuckDBPyConnection, platform: str, limit: int | None):
-    return pending_posts(con, labels_source(platform), platform, limit)
+def _pending(
+    con: duckdb.DuckDBPyConnection, platform: str, limit: int | None,
+    since_days: int | None = None,
+):
+    return pending_posts(con, labels_source(platform), platform, limit, since_days=since_days)
 
 
 def classify_new(
@@ -98,10 +101,11 @@ def classify_new(
     platform: str = "x",
     limit: int | None = None,
     batch_size: int = 64,
+    since_days: int | None = None,
 ) -> int:
     """Sentiment + emotion for posts not yet labelled; persist one Parquet run to
     R2 `labels/`. Returns the number labelled."""
-    df = _pending(con, platform, limit)
+    df = _pending(con, platform, limit, since_days)
     if df.empty:
         return 0
     texts = df["text"].tolist()

@@ -75,3 +75,30 @@ def test_main_loop_honours_the_knob(monkeypatch):
     monkeypatch.delenv("ENRICH_INCITEMENT")
     enrich.main()
     assert seen["incitement"] is True
+
+
+def test_full_scans_come_first_then_every_interval(monkeypatch):
+    """Most cycles look at recent partitions only; a full scan, with its larger
+    batch, starts the loop and repeats once per interval."""
+    calls = []
+    monkeypatch.setattr(
+        enrich, "_subprocess_pass",
+        lambda flags, limit, batch_size, since_days=None: calls.append((limit, since_days)) or 1,
+    )
+    now = [0.0]
+    enrich.run_loop(
+        limit=500, embed=True, classify=False, hate=False, incitement=False,
+        recent_days=3, full_every_s=100, full_limit=5000,
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + 40), cycles=5,
+    )
+    assert calls == [(5000, None), (500, 3), (500, 3), (5000, None), (500, 3)]
+
+
+def test_once_passes_the_window_to_every_pass(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(enrich, "connect", lambda: None)
+    for name, key in [("embed_new", "embedded"), ("classify_new", "labelled")]:
+        monkeypatch.setattr(enrich, name, lambda con, key=key, **kw: seen.setdefault(key, kw) and 0)
+    enrich.run_once(limit=10, batch_size=8, embed=True, classify=True, hate=False,
+                    incitement=False, since_days=3)
+    assert seen["embedded"]["since_days"] == 3 and seen["labelled"]["since_days"] == 3

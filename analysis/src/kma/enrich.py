@@ -56,6 +56,14 @@ BATCH_SIZE = int(os.getenv("ENRICH_BATCH_SIZE", "64"))
 BUSY_COOLDOWN_S = int(os.getenv("ENRICH_BUSY_COOLDOWN_S", "45"))
 IDLE_MIN_S = int(os.getenv("ENRICH_IDLE_MIN_S", "600"))
 IDLE_MAX_S = int(os.getenv("ENRICH_IDLE_MAX_S", "1200"))
+# Finding pending posts means anti-joining the whole corpus, and that scan, not
+# the models, was the pass: 29 of a pass's 30 minutes on cloud (2026-12-11),
+# and ~1.5M R2 reads a day. New posts land in the newest partitions, so most
+# cycles look only there. A full scan every ENRICH_FULL_EVERY_H drains anything
+# older in batches of ENRICH_FULL_LIMIT, which spreads one scan over more posts.
+RECENT_DAYS = int(os.getenv("ENRICH_RECENT_DAYS", "3"))
+FULL_EVERY_S = float(os.getenv("ENRICH_FULL_EVERY_H", "6")) * 3600
+FULL_LIMIT = int(os.getenv("ENRICH_FULL_LIMIT", "5000"))
 
 _OFF = {"0", "false", "no", "off"}
 
@@ -76,25 +84,26 @@ def run_once(
     classify: bool = True,
     hate: bool = True,
     incitement: bool = True,
+    since_days: int | None = None,
 ) -> dict[str, int]:
     """One bounded enrichment pass. Returns
     {embedded, labelled, incitement_scored, hate_scored} for the passes that
-    ran, in `PASSES` order."""
+    ran, in `PASSES` order. `since_days` looks for pending posts only in the
+    newest day partitions."""
     con = connect()
     counts: dict[str, int] = {}
+    window = {"limit": limit, "batch_size": batch_size, "since_days": since_days}
     if embed:
-        counts["embedded"] = embed_new(con, limit=limit, batch_size=batch_size)
+        counts["embedded"] = embed_new(con, **window)
         log.info("embedded %d new post(s)", counts["embedded"])
     if classify:
-        counts["labelled"] = classify_new(con, limit=limit, batch_size=batch_size)
+        counts["labelled"] = classify_new(con, **window)
         log.info("labelled %d new post(s)", counts["labelled"])
     if incitement:
-        counts["incitement_scored"] = score_incitement_new(
-            con, limit=limit, batch_size=batch_size
-        )
+        counts["incitement_scored"] = score_incitement_new(con, **window)
         log.info("incitement-scored %d new post(s)", counts["incitement_scored"])
     if hate:
-        counts["hate_scored"] = score_hate_new(con, limit=limit, batch_size=batch_size)
+        counts["hate_scored"] = score_hate_new(con, **window)
         log.info("hate-scored %d new post(s)", counts["hate_scored"])
     return counts
 
@@ -109,7 +118,9 @@ def _only(pass_name: str) -> list[str]:
     return [f"--no-{p}" for p in PASSES if p != pass_name]
 
 
-def _subprocess_pass(flags: list[str], limit: int | None, batch_size: int) -> int:
+def _subprocess_pass(
+    flags: list[str], limit: int | None, batch_size: int, since_days: int | None = None
+) -> int:
     """Run one `--once` pass in a fresh subprocess and return its processed
     count. Isolating each model set per process means only one is resident at a
     time - the peak-memory guard for RAM-tight hosts (the embedding mpnet, the
@@ -118,6 +129,8 @@ def _subprocess_pass(flags: list[str], limit: int | None, batch_size: int) -> in
     cmd = [sys.executable, "-m", "kma.enrich", "--once", *flags, "--batch-size", str(batch_size)]
     if limit is not None:
         cmd += ["--limit", str(limit)]
+    if since_days is not None:
+        cmd += ["--since-days", str(since_days)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.stdout:
         sys.stdout.write(proc.stdout)
@@ -156,6 +169,12 @@ def run_loop(
     hate: bool = True,
     incitement: bool = True,
     isolate: bool = True,
+    recent_days: int | None = RECENT_DAYS,
+    full_every_s: float = FULL_EVERY_S,
+    full_limit: int | None = FULL_LIMIT,
+    clock=None,
+    sleep=None,
+    cycles: int | None = None,
 ) -> None:
     """Forever: bounded passes back to back while there is a backlog, then a
     jittered idle once caught up. A per-pass failure is logged and retried, so a
@@ -164,10 +183,16 @@ def run_loop(
     `isolate` (default) runs embed, classify, incitement and hate in separate
     subprocesses so their models never coexist in memory - keep it on for
     < ~6GB hosts."""
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
     cycle = 0
-    while True:
+    last_full: float | None = None
+    while cycles is None or cycle < cycles:
         cycle += 1
         done = 0
+        full = recent_days is None or last_full is None or clock() - last_full >= full_every_s
+        since_days = None if full else recent_days
+        pass_limit = full_limit if full else limit
         enabled = {
             "embed": embed, "classify": classify,
             "incitement": incitement, "hate": hate,
@@ -176,18 +201,23 @@ def run_loop(
             if isolate:
                 for name in PASSES:
                     if enabled[name]:
-                        done += _subprocess_pass(_only(name), limit, batch_size)
+                        done += _subprocess_pass(_only(name), pass_limit, batch_size, since_days)
             else:
                 done = sum(
                     run_once(
-                        limit, batch_size, embed, classify, hate, incitement
+                        pass_limit, batch_size, embed, classify, hate, incitement, since_days
                     ).values()
                 )
+            if full:
+                last_full = clock()
         except Exception:
             log.exception("enrich cycle %d failed", cycle)
         wait = BUSY_COOLDOWN_S if done > 0 else random.uniform(IDLE_MIN_S, IDLE_MAX_S)
-        log.info("cycle %d done (%d processed); next in %.0fs", cycle, done, wait)
-        time.sleep(wait)
+        log.info(
+            "cycle %d done (%s, %d processed); next in %.0fs",
+            cycle, "full scan" if full else f"last {since_days}d", done, wait,
+        )
+        sleep(wait)
 
 
 def main() -> None:
@@ -198,6 +228,10 @@ def main() -> None:
     mode.add_argument("--once", action="store_true", help="single bounded pass")
     ap.add_argument("--limit", type=int, default=BATCH_LIMIT, help="max posts per pass")
     ap.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    ap.add_argument(
+        "--since-days", type=int, default=None,
+        help="--once: look for pending posts only in the last N days of partitions",
+    )
     ap.add_argument("--no-embed", action="store_true", help="skip embeddings")
     ap.add_argument("--no-classify", action="store_true", help="skip sentiment/emotion")
     ap.add_argument("--no-hate", action="store_true", help="skip hate-speech scoring")
@@ -215,7 +249,9 @@ def main() -> None:
     if not incitement and not args.once:
         log.warning("incitement pass disabled (--no-incitement or ENRICH_INCITEMENT=0)")
     if args.once:
-        counts = run_once(args.limit, args.batch_size, embed, classify, hate, incitement)
+        counts = run_once(
+            args.limit, args.batch_size, embed, classify, hate, incitement, args.since_days
+        )
         print(f"enriched: {counts}")
     else:
         run_loop(

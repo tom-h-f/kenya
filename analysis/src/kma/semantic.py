@@ -95,9 +95,12 @@ def _embedded_ids(con: duckdb.DuckDBPyConnection, platform: str, model: str) -> 
     return set(rel.df()["platform_post_id"].tolist())
 
 
-def _pending(con: duckdb.DuckDBPyConnection, platform: str, model: str, limit: int | None):
+def _pending(
+    con: duckdb.DuckDBPyConnection, platform: str, model: str, limit: int | None,
+    since_days: int | None = None,
+):
     return pending_posts(
-        con, embeddings_source(platform, _slug(model)), platform, limit
+        con, embeddings_source(platform, _slug(model)), platform, limit, since_days=since_days
     )
 
 
@@ -200,10 +203,11 @@ def embed_new(
     platform: str = "x",
     limit: int | None = None,
     batch_size: int = 64,
+    since_days: int | None = None,
 ) -> int:
     """Embed posts not yet embedded for `model`, write one Parquet run to R2.
     Returns the number embedded."""
-    df = _pending(con, platform, model, limit)
+    df = _pending(con, platform, model, limit, since_days)
     if df.empty:
         return 0
     embed_texts(

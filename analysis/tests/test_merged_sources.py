@@ -59,3 +59,10 @@ def test_merged_keys_become_an_explicit_file_list(monkeypatch):
 def test_kinds_that_are_not_merged_keep_the_glob(monkeypatch):
     monkeypatch.setattr(db, "_list_keys", lambda prefix: (_ for _ in ()).throw(AssertionError(prefix)))
     assert db.topics_source("x", "m").startswith("read_parquet('r2://")
+
+
+def test_since_days_drops_older_partitions():
+    raw = [f"{P}/dt=2026-11-20/run=1.parquet", f"{P}/dt=2026-12-10/run=1.parquet"]
+    assert db.resolve_merged(PATTERN, raw, [], min_dt="2026-12-07") == [
+        f"{P}/dt=2026-12-10/run=1.parquet"
+    ]

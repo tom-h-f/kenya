@@ -32,7 +32,7 @@ def con(monkeypatch):
         ],
     )
     c.execute("CREATE TABLE _scored (platform_post_id VARCHAR)")
-    monkeypatch.setattr(db, "posts_source", lambda platform="*", type="*": "_posts")
+    monkeypatch.setattr(db, "posts_source", lambda platform="*", type="*", **k: "_posts")
     return c
 
 
@@ -147,7 +147,7 @@ def test_refresh_measure_survives_an_absent_incitement_prefix(monkeypatch):
     c.execute("CREATE TABLE _posts (platform VARCHAR, platform_post_id VARCHAR, "
               "text VARCHAR, collected_at TIMESTAMP)")
     monkeypatch.setattr(hatespeech, "hatespeech_source", lambda platform="*": "_hate")
-    monkeypatch.setattr(hatespeech, "posts_source", lambda platform="*": "_posts")
+    monkeypatch.setattr(hatespeech, "posts_source", lambda platform="*", **k: "_posts")
 
     # No rows to migrate, but it must return cleanly rather than raise.
     assert hatespeech.refresh_measure(c) == 0
